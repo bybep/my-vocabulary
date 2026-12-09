@@ -1,0 +1,8 @@
+# Minimal config for Edge Functions. Link project before deploy:
+#   npx supabase link --project-ref tivtyjnxzbzrqqvhnnjo
+
+[functions.jisho-proxy]
+verify_jwt = false
+
+[functions.card-ai-fill]
+verify_jwt = false

@@ -1,0 +1,363 @@
+/* Profile page — personal info, learning prefs, security, appearance */
+const ProfilePage = (() => {
+  const LANGS = ['English', 'Japanese', 'Vietnamese', 'Korean', 'Chinese', 'French', 'German', 'Spanish'];
+  const COUNTRIES = ['Vietnam', 'Japan', 'United States', 'United Kingdom', 'Korea', 'China', 'Other'];
+
+  let profile = null;
+  let pendingAvatarFile = null;
+
+  function emailVerified() {
+    const u = Store.getUser();
+    return !!(u && (u.email_confirmed_at || u.confirmed_at));
+  }
+
+  function avatarHtml(url, name) {
+    if (url) return `<img id="avatarPreview" class="avatar-img" src="${UI.esc(url)}" alt="Avatar">`;
+    const initial = (name || 'U').trim().charAt(0).toUpperCase() || 'U';
+    return `<div id="avatarPreview" class="avatar-fallback" aria-hidden="true">${UI.esc(initial)}</div>`;
+  }
+
+  async function render() {
+    const V = () => document.querySelector('#view');
+    V().innerHTML = `<p class="muted">${I18n.t('loadingProfile')}</p>`;
+    try {
+      profile = await Store.getProfile();
+      if (typeof setCurrentProfile === 'function') setCurrentProfile(profile);
+      // Theme/accent only — do NOT reset language from DB (would undo EN/JA selection)
+      Theme.applyPrefs({
+        theme: profile.theme,
+        accent_color: profile.accentColor
+      });
+      I18n.applyNav();
+    } catch (e) {
+      V().innerHTML = `<div class="empty"><h2>${I18n.t('loadProfileFail')}</h2>
+        <p class="muted">${UI.esc(Store.errMsg(e))}</p>
+        <p class="muted">${I18n.t('runProfileHint')}</p></div>`;
+      return;
+    }
+
+    const p = profile;
+    const learn = new Set(p.learningLanguages || []);
+    const verified = emailVerified();
+    const currentLang = I18n.get(); // UI language currently in use (localStorage)
+
+    const t = (k) => I18n.t(k);
+    const guest = Store.isGuest();
+    V().innerHTML = `
+    <div class="welcome"><div>
+      <h1>${t('profileTitle')}</h1>
+      <p class="muted">${guest ? t('guestProfileHint') : t('profileHint')}</p>
+    </div>
+    <button class="btn" type="button" id="saveProfile">${t('save')}</button></div>
+
+    <form id="profileForm" class="profile" novalidate>
+      <section class="card profile-sec"${guest ? ' hidden' : ''}>
+        <h2>${t('sectionPersonal')}</h2>
+        <div class="avatar-row">
+          ${avatarHtml(p.avatarUrl, p.fullName || p.username)}
+          <div>
+            <button type="button" class="btn ghost" id="pickAvatar">${t('uploadAvatar')}</button>
+            <p class="muted"><small>${t('avatarHint')}</small></p>
+            <input type="file" id="avatarFile" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label>${t('fullName')} *<input name="fullName" ${guest ? '' : 'required'} value="${UI.esc(p.fullName)}" placeholder="${UI.esc(t('fullName'))}"></label>
+          <label>${t('username')} *<input name="username" ${guest ? '' : 'required'} value="${UI.esc(p.username)}" placeholder="unique_username" pattern="[A-Za-z0-9_]{3,24}" title="3–24 letters, numbers or _"></label>
+          <label>${t('email')} *<input type="email" name="email" ${guest ? '' : 'required'} value="${UI.esc(p.email || Store.getUser()?.email || '')}" autocomplete="email"></label>
+          <label>${t('country')}
+            <select name="country">
+              <option value="">${t('selectCountry')}</option>
+              ${COUNTRIES.map(c => `<option value="${UI.esc(c)}"${p.country === c ? ' selected' : ''}>${UI.esc(c)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="full">${t('bio')}<textarea name="bio" rows="3" placeholder="${UI.esc(t('bioPlaceholder'))}">${UI.esc(p.bio)}</textarea></label>
+        </div>
+      </section>
+
+      <section class="card profile-sec"${guest ? ' hidden' : ''}>
+        <h2>${t('sectionLearning')}</h2>
+        <div class="form-grid">
+          <label>${t('nativeLang')}
+            <select name="nativeLanguage">
+              ${LANGS.map(l => `<option${p.nativeLanguage === l ? ' selected' : ''}>${l}</option>`).join('')}
+            </select>
+          </label>
+          <label>${t('preferredMode')}
+            <select name="preferredMode">
+              <option value="flashcards"${p.preferredMode === 'flashcards' ? ' selected' : ''}>${t('flashcards')}</option>
+              <option value="quiz"${p.preferredMode === 'quiz' ? ' selected' : ''}>${t('quiz')}</option>
+            </select>
+          </label>
+          <fieldset class="full lang-multi">
+            <legend>${t('learningLangs')}</legend>
+            <div class="chip-grid">
+              ${LANGS.map(l => `<label class="chip"><input type="checkbox" name="learningLanguages" value="${UI.esc(l)}"${learn.has(l) ? ' checked' : ''}> ${UI.esc(l)}</label>`).join('')}
+            </div>
+          </fieldset>
+        </div>
+      </section>
+
+      <section class="card profile-sec">
+        <h2>${t('sectionSecurity')}</h2>
+        ${guest ? `<p class="muted">${t('guestProfileHint')}</p>
+        <div class="row" style="margin-top:12px">
+          <button type="button" class="btn ghost" data-act="logout">${t('logout')}</button>
+          <button type="button" class="btn" id="guestGoSignup">${t('signInToSave')}</button>
+        </div>` : `
+        <p>${t('emailVerification')}
+          <span class="tag ${verified ? 'pub' : 'shared'}">${verified ? t('verified') : t('notVerified')}</span>
+        </p>
+        <div class="form-grid">
+          <label>${t('newPassword')}
+            <div class="pw-wrap">
+              <input type="password" name="newPassword" id="newPassword" autocomplete="new-password" placeholder="${UI.esc(t('leaveBlankPw'))}">
+              <button type="button" class="pw-toggle" data-pw="newPassword" aria-label="${I18n.t('showPassword')}" aria-pressed="false">${typeof iconEye !== 'undefined' ? iconEye : '👁'}</button>
+            </div>
+          </label>
+          <label>${t('confirmNewPassword')}
+            <div class="pw-wrap">
+              <input type="password" name="confirmPassword" id="confirmPassword" autocomplete="new-password" placeholder="${UI.esc(t('confirmNewPwPh'))}">
+              <button type="button" class="pw-toggle" data-pw="confirmPassword" aria-label="${I18n.t('showPassword')}" aria-pressed="false">${typeof iconEye !== 'undefined' ? iconEye : '👁'}</button>
+            </div>
+          </label>
+        </div>
+        <div id="pwRulesProfile" class="pw-rules muted"><small>${t('pwHintChange')}</small></div>
+        <div class="row" style="margin-top:12px">
+          <button type="button" class="btn ghost" data-act="logout">${t('logout')}</button>
+          <button type="button" class="btn danger" id="deleteAccount">${t('deleteAccount')}</button>
+        </div>`}
+      </section>
+
+      <section class="card profile-sec mobile-only-tools">
+        <h2>${t('quickTools')}</h2>
+        <div class="acts mobile-tools-acts">
+          <button class="btn ghost" data-act="seed" type="button">${t('sampleDecks')}</button>
+          <button class="btn outline" data-act="export" type="button">${t('export')}</button>
+          ${guest ? `<button class="btn" data-act="goAuth" type="button">${t('signInSignUp')}</button>` : `<button class="btn link" data-act="logout" type="button">${t('logout')}</button>`}
+        </div>
+        <p class="muted" style="margin:10px 0 6px">${t('theme')}</p>
+        <div class="theme-switch" role="group" aria-label="${t('theme')}">
+          <button type="button" data-theme-opt="light" aria-pressed="${p.theme === 'light'}" title="${t('light')}">☀️ ${t('light')}</button>
+          <button type="button" data-theme-opt="dark" aria-pressed="${p.theme === 'dark'}" title="${t('dark')}">🌙 ${t('dark')}</button>
+          <button type="button" data-theme-opt="system" aria-pressed="${p.theme === 'system'}" title="${t('auto')}">💻 ${t('auto')}</button>
+        </div>
+      </section>
+
+      <section class="card profile-sec">
+        <h2>${t('sectionAppearance')}</h2>
+        <div class="form-grid">
+          <label>${t('theme')}
+            <select name="theme">
+              <option value="light"${p.theme === 'light' ? ' selected' : ''}>${t('light')}</option>
+              <option value="dark"${p.theme === 'dark' ? ' selected' : ''}>${t('dark')}</option>
+              <option value="system"${p.theme === 'system' ? ' selected' : ''}>${t('auto')}</option>
+            </select>
+          </label>
+          <label>${t('accentColor')}
+            <select name="accentColor">
+              <option value="purple"${p.accentColor === 'purple' ? ' selected' : ''}>${t('purple')}</option>
+              <option value="cyan"${p.accentColor === 'cyan' ? ' selected' : ''}>${t('cyan')}</option>
+              <option value="blue"${p.accentColor === 'blue' ? ' selected' : ''}>${t('blue')}</option>
+              <option value="peach"${p.accentColor === 'peach' ? ' selected' : ''}>${t('peach')}</option>
+              <option value="matcha"${p.accentColor === 'matcha' ? ' selected' : ''}>${t('matcha')}</option>
+              <option value="rose"${p.accentColor === 'rose' ? ' selected' : ''}>${t('rose')}</option>
+              <option value="sky"${p.accentColor === 'sky' ? ' selected' : ''}>${t('sky')}</option>
+              <option value="honey"${p.accentColor === 'honey' ? ' selected' : ''}>${t('honey')}</option>
+              <option value="ink"${p.accentColor === 'ink' ? ' selected' : ''}>${t('ink')}</option>
+              <option value="citrus"${p.accentColor === 'citrus' ? ' selected' : ''}>${t('citrus')}</option>
+            </select>
+          </label>
+          <label>${t('uiLanguage')}
+            <select name="uiLanguage" id="uiLanguage">
+              <option value="en"${currentLang === 'en' ? ' selected' : ''}>${t('english')}</option>
+              <option value="vi"${currentLang === 'vi' ? ' selected' : ''}>${t('vietnamese')}</option>
+              <option value="ja"${currentLang === 'ja' ? ' selected' : ''}>${t('japanese')}</option>
+            </select>
+          </label>
+        </div>
+        <div class="accent-preview" role="group" aria-label="Accent preview">
+          <button type="button" class="accent-dot purple" data-accent-opt="purple" aria-label="${t('purple')}" aria-pressed="${p.accentColor === 'purple'}"></button>
+          <button type="button" class="accent-dot cyan" data-accent-opt="cyan" aria-label="${t('cyan')}" aria-pressed="${p.accentColor === 'cyan'}"></button>
+          <button type="button" class="accent-dot blue" data-accent-opt="blue" aria-label="${t('blue')}" aria-pressed="${p.accentColor === 'blue'}"></button>
+          <button type="button" class="accent-dot peach" data-accent-opt="peach" aria-label="${t('peach')}" aria-pressed="${p.accentColor === 'peach'}"></button>
+          <button type="button" class="accent-dot matcha" data-accent-opt="matcha" aria-label="${t('matcha')}" aria-pressed="${p.accentColor === 'matcha'}"></button>
+          <button type="button" class="accent-dot rose" data-accent-opt="rose" aria-label="${t('rose')}" aria-pressed="${p.accentColor === 'rose'}"></button>
+          <button type="button" class="accent-dot sky" data-accent-opt="sky" aria-label="${t('sky')}" aria-pressed="${p.accentColor === 'sky'}"></button>
+          <button type="button" class="accent-dot honey" data-accent-opt="honey" aria-label="${t('honey')}" aria-pressed="${p.accentColor === 'honey'}"></button>
+          <button type="button" class="accent-dot ink" data-accent-opt="ink" aria-label="${t('ink')}" aria-pressed="${p.accentColor === 'ink'}"></button>
+          <button type="button" class="accent-dot citrus" data-accent-opt="citrus" aria-label="${t('citrus')}" aria-pressed="${p.accentColor === 'citrus'}"></button>
+        </div>
+      </section>
+
+      <p class="err" id="profileErr" role="alert"></p>
+      <div class="row end">
+        <button class="btn" type="submit">${t('save')}</button>
+      </div>
+    </form>`;
+
+    bind();
+  }
+
+  function readForm(fm) {
+    const fd = new FormData(fm);
+    const learningLanguages = [...fm.querySelectorAll('input[name="learningLanguages"]:checked')].map(x => x.value);
+    return {
+      fullName: String(fd.get('fullName') || '').trim(),
+      username: String(fd.get('username') || '').trim(),
+      email: String(fd.get('email') || '').trim(),
+      bio: String(fd.get('bio') || '').trim(),
+      country: String(fd.get('country') || '').trim(),
+      nativeLanguage: String(fd.get('nativeLanguage') || 'Vietnamese'),
+      learningLanguages,
+      preferredMode: String(fd.get('preferredMode') || 'flashcards'),
+      theme: String(fd.get('theme') || 'system'),
+      accentColor: String(fd.get('accentColor') || 'purple'),
+      uiLanguage: String(fd.get('uiLanguage') || 'en'),
+      newPassword: String(fd.get('newPassword') || ''),
+      confirmPassword: String(fd.get('confirmPassword') || '')
+    };
+  }
+
+  function validate(v) {
+    if (Store.isGuest()) return null;
+    if (!v.fullName) return I18n.t('fullNameRequired');
+    if (!v.username || v.username.length < 3) return I18n.t('usernameMin');
+    if (!/^[A-Za-z0-9_]+$/.test(v.username)) return I18n.t('usernameChars');
+    if (!v.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) return I18n.t('emailInvalid');
+    if (v.newPassword) {
+      if (typeof passwordValid === 'function' && !passwordValid(v.newPassword)) {
+        return I18n.t('newPasswordWeak');
+      }
+      if (v.newPassword !== v.confirmPassword) return I18n.t('passwordMismatch');
+    }
+    return null;
+  }
+
+  function bind() {
+    const fm = document.querySelector('#profileForm');
+    const err = document.querySelector('#profileErr');
+    if (typeof bindPasswordToggles === 'function') bindPasswordToggles(fm);
+
+    const goSignup = document.querySelector('#guestGoSignup');
+    if (goSignup) {
+      goSignup.onclick = () => {
+        if (typeof leaveGuestToAuth === 'function') leaveGuestToAuth('signup');
+      };
+    }
+
+    const pickAvatar = document.querySelector('#pickAvatar');
+    const avatarFile = document.querySelector('#avatarFile');
+    if (pickAvatar) pickAvatar.onclick = () => avatarFile?.click();
+    if (avatarFile) avatarFile.onchange = e => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      pendingAvatarFile = file;
+      const url = URL.createObjectURL(file);
+      const box = document.querySelector('#avatarPreview');
+      if (box) {
+        const img = document.createElement('img');
+        img.id = 'avatarPreview';
+        img.className = 'avatar-img';
+        img.alt = 'Avatar';
+        img.src = url;
+        box.replaceWith(img);
+      }
+      UI.toast(I18n.t('avatarReady'));
+    };
+
+    document.querySelectorAll('[data-accent-opt]').forEach(btn => {
+      btn.onclick = () => {
+        const sel = fm.querySelector('[name="accentColor"]');
+        if (sel) sel.value = btn.dataset.accentOpt;
+        Theme.setAccent(btn.dataset.accentOpt);
+      };
+    });
+    fm.querySelectorAll('[data-theme-opt]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sel = fm.querySelector('[name="theme"]');
+        if (sel) sel.value = btn.dataset.themeOpt;
+      });
+    });
+
+    fm.querySelector('[name="theme"]').onchange = e => Theme.set(e.target.value);
+    fm.querySelector('[name="accentColor"]').onchange = e => Theme.setAccent(e.target.value);
+    fm.querySelector('[name="uiLanguage"]').onchange = e => {
+      const lang = e.target.value;
+      // Keep in-memory profile in sync so a re-render won't fight the choice before Save
+      if (profile) profile.uiLanguage = lang;
+      I18n.set(lang, { refresh: true });
+    };
+
+    const pw = fm.querySelector('#newPassword');
+    if (pw && typeof renderPwRules === 'function') {
+      const box = document.querySelector('#pwRulesProfile');
+      pw.addEventListener('input', () => {
+        if (!pw.value) {
+          box.innerHTML = `<small>${I18n.t('pwHintChange')}</small>`;
+          return;
+        }
+        box.innerHTML = renderPwRules(pw.value);
+      });
+    }
+
+    const save = async () => {
+      err.textContent = '';
+      const v = readForm(fm);
+      const bad = validate(v);
+      if (bad) { err.textContent = bad; UI.toast(bad, 'err'); return; }
+      const btn = document.querySelector('#saveProfile');
+      const btn2 = fm.querySelector('[type="submit"]');
+      if (btn) btn.disabled = true;
+      if (btn2) btn2.disabled = true;
+      try {
+        if (!Store.isGuest() && pendingAvatarFile) {
+          profile = await Store.uploadAvatar(pendingAvatarFile);
+          pendingAvatarFile = null;
+        }
+        profile = await Store.updateProfile({ ...v, avatarUrl: profile?.avatarUrl });
+        if (!Store.isGuest() && v.newPassword) await Store.changePassword(v.newPassword);
+        if (typeof setCurrentProfile === 'function') setCurrentProfile(profile);
+        I18n.set(v.uiLanguage, { refresh: false });
+        Theme.applyPrefs({ theme: v.theme, accent_color: v.accentColor });
+        I18n.applyNav();
+        UI.toast(I18n.t('profileSaved'));
+        // Refresh current page so all labels match saved language
+        if (typeof route === 'function') route();
+        const np = fm.querySelector('[name="newPassword"]');
+        const cp = fm.querySelector('[name="confirmPassword"]');
+        if (np) np.value = '';
+        if (cp) cp.value = '';
+      } catch (ex) {
+        const msg = Store.errMsg(ex);
+        err.textContent = msg;
+        UI.toast(msg, 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+        if (btn2) btn2.disabled = false;
+      }
+    };
+
+    fm.onsubmit = e => { e.preventDefault(); save(); };
+    document.querySelector('#saveProfile').onclick = save;
+
+    const delBtn = document.querySelector('#deleteAccount');
+    if (delBtn) delBtn.onclick = async () => {
+      if (!await UI.confirm(I18n.t('deleteAccountConfirm'), I18n.t('deleteAccount'))) return;
+      if (!await UI.confirm(I18n.t('deleteAccountSure'), I18n.t('yesDelete'))) return;
+      try {
+        await Store.deleteAccount();
+        D = { decks: [], cards: [], history: [] };
+        updateAuthUI();
+        location.hash = '#/login';
+        authScreen('login');
+        UI.toast(I18n.t('accountDeleted'));
+      } catch (ex) {
+        UI.toast(Store.errMsg(ex), 'err');
+      }
+    };
+  }
+
+  return { render };
+})();

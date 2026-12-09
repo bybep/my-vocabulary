@@ -1,0 +1,17 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
+
+# Local / secrets (keep config.js if anon key is intentional for static host)
+.env
+.env.*
+*.pem
+
+# Supabase CLI cache
+supabase/.temp/
+
+# Archives
+*.zip

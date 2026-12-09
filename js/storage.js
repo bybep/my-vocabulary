@@ -1,0 +1,805 @@
+/* Storage layer: Supabase Auth + DB. Maps DB snake_case ↔ app camelCase.
+   Guest mode: in-memory only — never calls Supabase write APIs. */
+const Store = (() => {
+  let sb = null;
+  let user = null;
+  let guestMode = false;
+  let data = { decks: [], cards: [], history: [] };
+  const PERSIST_KEY = 'myVocabulary.persistAuth';
+  const GUEST_KEY = 'myVocabulary.guest';
+  const GUEST_PENDING_KEY = 'myVocabulary.guestPending';
+  const GUEST_ID = '00000000-0000-4000-8000-000000000001';
+
+  const now = () => new Date().toISOString();
+  const uid = () => crypto.randomUUID();
+
+  const errMsg = e => (e && (e.message || e.error_description || String(e))) || 'Unknown error';
+  const isGuest = () => guestMode && !!user?.isGuest;
+  const guestBlocked = (fallback = 'Not available in guest mode') => {
+    throw new Error(typeof I18n !== 'undefined' ? I18n.t('guestBlocked') : fallback);
+  };
+
+  function enterGuest() {
+    guestMode = true;
+    user = { id: GUEST_ID, email: 'guest@local', isGuest: true };
+    data = { decks: [], cards: [], history: [] };
+    try { sessionStorage.setItem(GUEST_KEY, '1'); } catch (_) {}
+    return user;
+  }
+
+  function exitGuest() {
+    guestMode = false;
+    if (user?.isGuest) user = null;
+    data = { decks: [], cards: [], history: [] };
+    try { sessionStorage.removeItem(GUEST_KEY); } catch (_) {}
+  }
+
+  function hasGuestData() {
+    return isGuest() && (data.decks.length > 0 || data.cards.length > 0 || data.history.length > 0);
+  }
+
+  /** Keep guest decks in session so signup/login can import them to the real account. */
+  function snapshotGuestForMigrate() {
+    if (!isGuest() || !data.decks.length) return false;
+    try {
+      sessionStorage.setItem(GUEST_PENDING_KEY, exportJSON());
+      return true;
+    } catch (_) { return false; }
+  }
+
+  async function migratePendingGuestData() {
+    if (isGuest() || !user) return { migrated: 0 };
+    let raw;
+    try { raw = sessionStorage.getItem(GUEST_PENDING_KEY); } catch (_) { return { migrated: 0 }; }
+    if (!raw) return { migrated: 0 };
+    try { sessionStorage.removeItem(GUEST_PENDING_KEY); } catch (_) {}
+    let pending;
+    try { pending = JSON.parse(raw); } catch (_) { return { migrated: 0 }; }
+    const decks = pending.decks || [];
+    const cards = pending.cards || [];
+    let migrated = 0;
+    for (const d of decks) {
+      const created = await createDeck({
+        title: d.title,
+        description: d.description || '',
+        language: d.language || d.languageCode || 'en',
+        languageCode: d.languageCode || d.language || 'en',
+        languageLabel: d.languageLabel || '',
+        visibility: 'private'
+      });
+      const deckCards = cards.filter(c => c.deckId === d.id);
+      if (deckCards.length) {
+        await createCardsBulk(created.id, deckCards.map(c => ({
+          front: c.front, back: c.back,
+          pronunciation: c.pronunciation || '', partOfSpeech: c.partOfSpeech || '',
+          example: c.example || '', exampleTranslation: c.exampleTranslation || '',
+          notes: c.notes || ''
+        })));
+      }
+      migrated++;
+    }
+    return { migrated };
+  }
+
+  function configured() {
+    const { SUPABASE_URL: u, SUPABASE_ANON_KEY: k } = window.APP_CONFIG || {};
+    return u && k && !u.startsWith('YOUR_') && !k.startsWith('YOUR_');
+  }
+
+  function wantPersist() {
+    // Default true for existing users who already have a localStorage session
+    return localStorage.getItem(PERSIST_KEY) !== '0';
+  }
+
+  function clearAuthKeys(storage) {
+    try {
+      Object.keys(storage).filter(k => k.startsWith('sb-') && k.includes('auth')).forEach(k => storage.removeItem(k));
+    } catch (_) {}
+  }
+
+  // Remember me ON  → localStorage (survives closing browser)
+  // Remember me OFF → sessionStorage (gone when tab/window closes; Incognito always empty)
+  function authStorage() {
+    const store = wantPersist() ? localStorage : sessionStorage;
+    return {
+      getItem: key => store.getItem(key),
+      setItem: (key, value) => store.setItem(key, value),
+      removeItem: key => store.removeItem(key)
+    };
+  }
+
+  function initClient(force = false) {
+    if (sb && !force) return sb;
+    if (!configured()) throw new Error('Missing Supabase config. Edit js/config.js with your project URL and anon key.');
+    if (!window.supabase?.createClient) throw new Error('Supabase SDK failed to load. Check your network.');
+    sb = window.supabase.createClient(window.APP_CONFIG.SUPABASE_URL, window.APP_CONFIG.SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        storage: authStorage(),
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+        flowType: 'pkce'
+      }
+    });
+    return sb;
+  }
+
+  function setPersistPreference(remember) {
+    localStorage.setItem(PERSIST_KEY, remember ? '1' : '0');
+    // Rebuild client so next sign-in writes to the correct storage
+    if (!remember) clearAuthKeys(localStorage);
+    else clearAuthKeys(sessionStorage);
+    sb = null;
+    initClient(true);
+  }
+
+  const mapDeck = (r, mine) => {
+    const parsed = (typeof Lang !== 'undefined' && Lang.fromStored)
+      ? Lang.fromStored(r.language, r.language_label || r.languageLabel || '')
+      : { languageCode: r.language || 'en', languageLabel: r.language_label || '' };
+    return {
+      id: r.id,
+      ownerId: r.owner_id,
+      isOwner: mine,
+      title: r.title,
+      description: r.description || '',
+      language: parsed.languageCode, // BCP-47 code (legacy names normalized)
+      languageCode: parsed.languageCode,
+      languageLabel: parsed.languageLabel || '',
+      visibility: r.visibility || 'private',
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      lastStudiedAt: null
+    };
+  };
+
+  function splitBack(back) {
+    const s = String(back || '').trim();
+    const m = s.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+    if (m) return { meaningVi: m[1].trim(), termEn: m[2].trim() };
+    return { meaningVi: s, termEn: '' };
+  }
+
+  const mapCard = (r, prog) => {
+    const parsed = splitBack(r.back);
+    return {
+      id: r.id,
+      deckId: r.deck_id,
+      front: r.front,
+      back: r.back,
+      pronunciation: r.pronunciation || '',
+      partOfSpeech: r.part_of_speech || '',
+      example: r.example || '',
+      exampleTranslation: r.example_translation || '',
+      notes: r.notes || '',
+      term: r.term || r.front || '',
+      reading: r.reading || r.pronunciation || '',
+      meaningVi: r.meaning_vi || parsed.meaningVi || '',
+      termEn: r.term_en || parsed.termEn || '',
+      pos: r.pos || r.part_of_speech || '',
+      exampleVi: r.example_vi || r.example_translation || '',
+      note: r.note || r.notes || '',
+      isMastered: !!(prog && prog.is_mastered),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      lastStudiedAt: prog?.last_studied_at || null
+    };
+  };
+
+  const mapHist = r => ({
+    id: r.id,
+    deckId: r.deck_id,
+    type: r.type,
+    totalQuestions: r.total_questions,
+    correctAnswers: r.correct_answers,
+    incorrectAnswers: r.incorrect_answers,
+    studiedAt: r.studied_at
+  });
+
+  async function load() {
+    if (isGuest()) return data;
+    if (!sb) initClient();
+    const uid_ = user.id;
+
+    const { data: decksRaw, error: de } = await sb.from('decks').select('*').order('created_at', { ascending: false });
+    if (de) throw de;
+
+    const deckIds = (decksRaw || []).map(d => d.id);
+    let cardsRaw = [];
+    if (deckIds.length) {
+      const { data: c, error: ce } = await sb.from('cards').select('*').in('deck_id', deckIds);
+      if (ce) throw ce;
+      cardsRaw = c || [];
+    }
+
+    const cardIds = cardsRaw.map(c => c.id);
+    let progRaw = [];
+    if (cardIds.length) {
+      const { data: p, error: pe } = await sb.from('card_progress').select('*').eq('user_id', uid_).in('card_id', cardIds);
+      if (pe) throw pe;
+      progRaw = p || [];
+    }
+    const progByCard = Object.fromEntries(progRaw.map(p => [p.card_id, p]));
+
+    const { data: histRaw, error: he } = await sb.from('learning_history').select('*').eq('user_id', uid_).order('studied_at', { ascending: false });
+    if (he) throw he;
+
+    const decks = (decksRaw || []).map(d => mapDeck(d, d.owner_id === uid_));
+    const cards = cardsRaw.map(c => mapCard(c, progByCard[c.id]));
+    const history = (histRaw || []).map(mapHist);
+
+    // lastStudiedAt on deck = max of my card progress / history for that deck
+    const lastByDeck = {};
+    history.forEach(h => {
+      if (!lastByDeck[h.deckId] || h.studiedAt > lastByDeck[h.deckId]) lastByDeck[h.deckId] = h.studiedAt;
+    });
+    cards.forEach(c => {
+      if (c.lastStudiedAt && (!lastByDeck[c.deckId] || c.lastStudiedAt > lastByDeck[c.deckId]))
+        lastByDeck[c.deckId] = c.lastStudiedAt;
+    });
+    decks.forEach(d => { d.lastStudiedAt = lastByDeck[d.id] || null; });
+
+    data = { decks, cards, history };
+    return data;
+  }
+
+  function deckLangFields(fields) {
+    const code = (typeof Lang !== 'undefined' && Lang.normalizeCode)
+      ? Lang.normalizeCode(fields.languageCode || fields.language || 'en')
+      : String(fields.languageCode || fields.language || 'en');
+    const label = code === 'und'
+      ? String(fields.languageLabel || fields.language_label || '').trim()
+      : '';
+    return { language: code, language_label: label, languageCode: code, languageLabel: label };
+  }
+
+  async function createDeck(fields) {
+    const lang = deckLangFields(fields);
+    // Guest: always private + local only (never touches DB / public feed)
+    if (isGuest()) {
+      const t = now();
+      const deck = {
+        id: uid(), ownerId: GUEST_ID, isOwner: true,
+        title: fields.title, description: fields.description || '',
+        language: lang.languageCode, languageCode: lang.languageCode, languageLabel: lang.languageLabel,
+        visibility: 'private',
+        createdAt: t, updatedAt: t, lastStudiedAt: null
+      };
+      data.decks.unshift(deck);
+      return deck;
+    }
+    const row = {
+      owner_id: user.id,
+      title: fields.title,
+      description: fields.description || '',
+      language: lang.languageCode,
+      language_label: lang.languageLabel,
+      visibility: fields.visibility === 'public' ? 'public' : 'private'
+    };
+    let res = await sb.from('decks').insert(row).select().single();
+    if (res.error && /language_label|schema cache|column/i.test(String(res.error.message || ''))) {
+      delete row.language_label;
+      res = await sb.from('decks').insert(row).select().single();
+    }
+    if (res.error) throw res.error;
+    const deck = mapDeck(res.data, true);
+    data.decks.unshift(deck);
+    return deck;
+  }
+
+  async function updateDeck(id, fields) {
+    const lang = deckLangFields(fields);
+    if (isGuest()) {
+      const deck = data.decks.find(d => d.id === id);
+      if (!deck?.isOwner) throw new Error('Only the owner can edit this deck.');
+      Object.assign(deck, {
+        title: fields.title,
+        description: fields.description || '',
+        language: lang.languageCode,
+        languageCode: lang.languageCode,
+        languageLabel: lang.languageLabel,
+        visibility: 'private',
+        updatedAt: now()
+      });
+      return deck;
+    }
+    const patch = {
+      title: fields.title,
+      description: fields.description || '',
+      language: lang.languageCode,
+      language_label: lang.languageLabel,
+      visibility: fields.visibility === 'public' ? 'public' : 'private',
+      updated_at: now()
+    };
+    let res = await sb.from('decks').update(patch).eq('id', id).select().single();
+    if (res.error && /language_label|schema cache|column/i.test(String(res.error.message || ''))) {
+      delete patch.language_label;
+      res = await sb.from('decks').update(patch).eq('id', id).select().single();
+    }
+    if (res.error) throw res.error;
+    const deck = data.decks.find(d => d.id === id);
+    if (deck) Object.assign(deck, mapDeck(res.data, true), { lastStudiedAt: deck.lastStudiedAt });
+    return deck;
+  }
+
+  async function removeDeck(id) {
+    if (isGuest()) {
+      data.decks = data.decks.filter(d => d.id !== id);
+      data.cards = data.cards.filter(c => c.deckId !== id);
+      data.history = data.history.filter(h => h.deckId !== id);
+      return;
+    }
+    const { error } = await sb.from('decks').delete().eq('id', id);
+    if (error) throw error;
+    data.decks = data.decks.filter(d => d.id !== id);
+    data.cards = data.cards.filter(c => c.deckId !== id);
+    data.history = data.history.filter(h => h.deckId !== id);
+  }
+
+  function cardRow(deckId, fields) {
+    const term = String(fields.term || fields.front || '').trim();
+    const meaningVi = String(fields.meaningVi || '').trim();
+    const termEn = String(fields.termEn || '').trim();
+    const reading = String(fields.reading || fields.pronunciation || '').trim();
+    const pos = String(fields.pos || fields.partOfSpeech || '').trim();
+    const example = String(fields.example || '').trim();
+    const exampleVi = String(fields.exampleVi || fields.exampleTranslation || '').trim();
+    const note = String(fields.note || fields.notes || '').trim();
+    let back = String(fields.back || '').trim();
+    if (meaningVi || termEn) back = meaningVi && termEn ? `${meaningVi} (${termEn})` : (meaningVi || termEn);
+    return {
+      deck_id: deckId,
+      front: term || fields.front,
+      back: back || fields.back,
+      pronunciation: reading,
+      part_of_speech: pos,
+      example,
+      example_translation: exampleVi,
+      notes: note,
+      term: term || fields.front || '',
+      reading,
+      meaning_vi: meaningVi || splitBack(back).meaningVi,
+      term_en: termEn || splitBack(back).termEn,
+      pos,
+      example_vi: exampleVi,
+      note
+    };
+  }
+
+  function classicOnly(row) {
+    const {
+      deck_id, front, back, pronunciation, part_of_speech, example, example_translation, notes, updated_at
+    } = row;
+    const out = { front, back, pronunciation, part_of_speech, example, example_translation, notes };
+    if (deck_id != null) out.deck_id = deck_id;
+    if (updated_at) out.updated_at = updated_at;
+    return out;
+  }
+  const missingCol = e => /column|schema cache|meaning_vi|term_en|example_vi/i.test(String(e?.message || e || ''));
+
+  async function createCard(deckId, fields) {
+    if (isGuest()) {
+      const t = now();
+      const row = cardRow(deckId, fields);
+      const card = mapCard({ ...row, id: uid(), deck_id: deckId, created_at: t, updated_at: t }, null);
+      data.cards.push(card);
+      return card;
+    }
+    const full = cardRow(deckId, fields);
+    let res = await sb.from('cards').insert(full).select().single();
+    if (res.error && missingCol(res.error)) {
+      res = await sb.from('cards').insert(classicOnly(full)).select().single();
+    }
+    if (res.error) throw res.error;
+    const card = mapCard(res.data, null);
+    data.cards.push(card);
+    return card;
+  }
+
+  // Bulk insert in chunks (Supabase-friendly). fieldsList: [{front,back,...}]
+  async function createCardsBulk(deckId, fieldsList) {
+    if (!fieldsList.length) return [];
+    if (isGuest()) {
+      const created = [];
+      for (const f of fieldsList) created.push(await createCard(deckId, f));
+      return created;
+    }
+    const chunkSize = 80;
+    const created = [];
+    for (let i = 0; i < fieldsList.length; i += chunkSize) {
+      const chunk = fieldsList.slice(i, i + chunkSize).map(f => cardRow(deckId, f));
+      let res = await sb.from('cards').insert(chunk).select();
+      if (res.error && missingCol(res.error)) {
+        res = await sb.from('cards').insert(chunk.map(classicOnly)).select();
+      }
+      if (res.error) throw res.error;
+      (res.data || []).forEach(r => {
+        const card = mapCard(r, null);
+        data.cards.push(card);
+        created.push(card);
+      });
+    }
+    return created;
+  }
+
+  async function updateCard(id, fields) {
+    if (isGuest()) {
+      const card = data.cards.find(c => c.id === id);
+      if (!card) throw new Error('Card not found');
+      const row = cardRow(card.deckId, fields);
+      Object.assign(card, mapCard({ ...row, id: card.id, deck_id: card.deckId, created_at: card.createdAt, updated_at: now() }, {
+        is_mastered: card.isMastered, last_studied_at: card.lastStudiedAt
+      }));
+      return card;
+    }
+    const row = cardRow(null, fields);
+    const patch = {
+      front: row.front,
+      back: row.back,
+      pronunciation: row.pronunciation,
+      part_of_speech: row.part_of_speech,
+      example: row.example,
+      example_translation: row.example_translation,
+      notes: row.notes,
+      term: row.term,
+      reading: row.reading,
+      meaning_vi: row.meaning_vi,
+      term_en: row.term_en,
+      pos: row.pos,
+      example_vi: row.example_vi,
+      note: row.note,
+      updated_at: now()
+    };
+    let res = await sb.from('cards').update(patch).eq('id', id).select().single();
+    if (res.error && missingCol(res.error)) {
+      res = await sb.from('cards').update(classicOnly(patch)).eq('id', id).select().single();
+    }
+    if (res.error) throw res.error;
+    const card = data.cards.find(c => c.id === id);
+    if (card) Object.assign(card, mapCard(res.data, { is_mastered: card.isMastered, last_studied_at: card.lastStudiedAt }));
+    return card;
+  }
+
+  async function removeCard(id) {
+    if (isGuest()) {
+      data.cards = data.cards.filter(c => c.id !== id);
+      return;
+    }
+    const { error } = await sb.from('cards').delete().eq('id', id);
+    if (error) throw error;
+    data.cards = data.cards.filter(c => c.id !== id);
+  }
+
+  async function upsertProgress(cardId, { isMastered, lastStudiedAt }) {
+    if (isGuest()) {
+      const card = data.cards.find(c => c.id === cardId);
+      if (card) {
+        card.isMastered = !!isMastered;
+        if (lastStudiedAt) card.lastStudiedAt = lastStudiedAt;
+        const deck = data.decks.find(d => d.id === card.deckId);
+        if (deck && lastStudiedAt) deck.lastStudiedAt = lastStudiedAt;
+      }
+      return;
+    }
+    const row = {
+      user_id: user.id,
+      card_id: cardId,
+      is_mastered: !!isMastered,
+      last_studied_at: lastStudiedAt || null
+    };
+    const { error } = await sb.from('card_progress').upsert(row, { onConflict: 'user_id,card_id' });
+    if (error) throw error;
+    const card = data.cards.find(c => c.id === cardId);
+    if (card) {
+      card.isMastered = !!isMastered;
+      if (lastStudiedAt) card.lastStudiedAt = lastStudiedAt;
+      const deck = data.decks.find(d => d.id === card.deckId);
+      if (deck && lastStudiedAt) deck.lastStudiedAt = lastStudiedAt;
+    }
+  }
+
+  async function addHistory(entry) {
+    if (isGuest()) {
+      const h = {
+        id: uid(),
+        deckId: entry.deckId,
+        type: entry.type,
+        totalQuestions: entry.totalQuestions || 0,
+        correctAnswers: entry.correctAnswers || 0,
+        incorrectAnswers: entry.incorrectAnswers || 0,
+        studiedAt: entry.studiedAt || now()
+      };
+      data.history.unshift(h);
+      const deck = data.decks.find(d => d.id === h.deckId);
+      if (deck) deck.lastStudiedAt = h.studiedAt;
+      return h;
+    }
+    const row = {
+      user_id: user.id,
+      deck_id: entry.deckId,
+      type: entry.type,
+      total_questions: entry.totalQuestions || 0,
+      correct_answers: entry.correctAnswers || 0,
+      incorrect_answers: entry.incorrectAnswers || 0,
+      studied_at: entry.studiedAt || now()
+    };
+    const { data: r, error } = await sb.from('learning_history').insert(row).select().single();
+    if (error) throw error;
+    const h = mapHist(r);
+    data.history.unshift(h);
+    const deck = data.decks.find(d => d.id === h.deckId);
+    if (deck) deck.lastStudiedAt = h.studiedAt;
+    return h;
+  }
+
+  async function updateHistory(id, patch) {
+    if (isGuest()) {
+      const h = data.history.find(x => x.id === id);
+      if (!h) return null;
+      if (patch.totalQuestions != null) h.totalQuestions = patch.totalQuestions;
+      if (patch.correctAnswers != null) h.correctAnswers = patch.correctAnswers;
+      if (patch.incorrectAnswers != null) h.incorrectAnswers = patch.incorrectAnswers;
+      if (patch.studiedAt) h.studiedAt = patch.studiedAt;
+      return h;
+    }
+    const row = {};
+    if (patch.totalQuestions != null) row.total_questions = patch.totalQuestions;
+    if (patch.correctAnswers != null) row.correct_answers = patch.correctAnswers;
+    if (patch.incorrectAnswers != null) row.incorrect_answers = patch.incorrectAnswers;
+    if (patch.studiedAt) row.studied_at = patch.studiedAt;
+    const { data: r, error } = await sb.from('learning_history').update(row).eq('id', id).select().single();
+    if (error) throw error;
+    const h = data.history.find(x => x.id === id);
+    if (h) Object.assign(h, mapHist(r));
+    return h;
+  }
+
+  async function seedSamples() {
+    const samples = [
+      ['Japanese Basics', 'Everyday Japanese words', 'ja', [
+        ['ありがとう', 'Thank you', 'arigatou', 'phrase', 'ありがとうございます。', 'Thank you very much.'],
+        ['水', 'Water', 'mizu', 'noun', '', ''],
+        ['食べる', 'To eat', 'taberu', 'verb', '', ''],
+        ['大きい', 'Big', 'ookii', 'adjective', '', ''],
+        ['学校', 'School', 'gakkou', 'noun', '', '']
+      ]],
+      ['English Essentials', 'Useful advanced English words', 'en', [
+        ['serendipity', 'Finding something good by chance', '/ˌserənˈdɪpɪti/', 'noun', '', ''],
+        ['ephemeral', 'Lasting a very short time', '/əˈfem(ə)rəl/', 'adjective', '', ''],
+        ['resilient', 'Able to recover quickly', '/rɪˈzɪliənt/', 'adjective', '', ''],
+        ['meticulous', 'Very careful and precise', '/məˈtɪkjələs/', 'adjective', '', ''],
+        ['ubiquitous', 'Found everywhere', '/juːˈbɪkwɪtəs/', 'adjective', '', '']
+      ]]
+    ];
+    for (const [title, description, language, rows] of samples) {
+      const deck = await createDeck({ title, description, language, visibility: 'private' });
+      for (const [front, back, pronunciation, partOfSpeech, example, exampleTranslation] of rows) {
+        await createCard(deck.id, { front, back, pronunciation, partOfSpeech, example, exampleTranslation, notes: '' });
+      }
+    }
+  }
+
+  // ---------- Auth ----------
+  async function getSession() {
+    try {
+      if (sessionStorage.getItem(GUEST_KEY) === '1') {
+        enterGuest();
+        return { user, access_token: null };
+      }
+    } catch (_) {}
+    if (!sb) initClient();
+    const { data: { session }, error } = await sb.auth.getSession();
+    if (error) throw error;
+    user = session?.user || null;
+    guestMode = false;
+    return session;
+  }
+
+  async function signUp(email, password) {
+    exitGuest();
+    if (!sb) initClient();
+    const { data: res, error } = await sb.auth.signUp({ email, password });
+    if (error) throw error;
+    user = res.user;
+    return res;
+  }
+
+  async function signIn(email, password, remember = true) {
+    exitGuest();
+    setPersistPreference(!!remember);
+    const { data: res, error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    user = res.user;
+    return res;
+  }
+
+  async function resetPassword(email) {
+    if (!sb) initClient();
+    const redirectTo = `${location.origin}${location.pathname || '/'}`.replace(/\/$/, '/') + '#/login';
+    const { data: res, error } = await sb.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) throw error;
+    return res;
+  }
+
+  async function signOut() {
+    if (isGuest()) {
+      exitGuest();
+      return;
+    }
+    if (!sb) initClient();
+    const { error } = await sb.auth.signOut({ scope: 'local' });
+    if (error) throw error;
+    clearAuthKeys(localStorage);
+    clearAuthKeys(sessionStorage);
+    user = null;
+    guestMode = false;
+    data = { decks: [], cards: [], history: [] };
+  }
+
+  function onAuthChange(cb) {
+    if (!sb) initClient();
+    return sb.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) exitGuest();
+      user = session?.user || (isGuest() ? user : null);
+      cb(session);
+    });
+  }
+
+  // Keep export/import as local JSON helpers (owner decks only)
+  const exportJSON = () => JSON.stringify({
+    app: 'my-vocabulary', version: 2, exportedAt: now(),
+    decks: data.decks.filter(d => d.isOwner),
+    cards: data.cards.filter(c => data.decks.find(d => d.id === c.deckId)?.isOwner),
+    history: data.history
+  }, null, 2);
+
+  // ---------- Profile ----------
+  function mapProfile(r) {
+    if (!r) return null;
+    return {
+      id: r.id,
+      fullName: r.full_name || '',
+      username: r.username || '',
+      email: r.email || '',
+      bio: r.bio || '',
+      country: r.country || '',
+      avatarUrl: r.avatar_url || '',
+      nativeLanguage: r.native_language || 'Vietnamese',
+      learningLanguages: Array.isArray(r.learning_languages) ? r.learning_languages : [],
+      preferredMode: r.preferred_mode || 'flashcards',
+      theme: r.theme || 'system',
+      accentColor: r.accent_color || 'purple',
+      uiLanguage: r.ui_language || 'en',
+      updatedAt: r.updated_at
+    };
+  }
+
+  function guestProfile() {
+    return {
+      id: GUEST_ID,
+      fullName: (typeof I18n !== 'undefined' ? I18n.t('guestName') : 'Guest'),
+      username: 'guest',
+      email: 'guest@local',
+      bio: '',
+      country: '',
+      avatarUrl: '',
+      nativeLanguage: 'Vietnamese',
+      learningLanguages: ['Japanese', 'English'],
+      preferredMode: 'flashcards',
+      theme: typeof Theme !== 'undefined' ? Theme.get() : 'system',
+      accentColor: typeof Theme !== 'undefined' ? Theme.getAccent() : 'purple',
+      uiLanguage: typeof I18n !== 'undefined' ? I18n.get() : 'en',
+      updatedAt: now(),
+      isGuest: true
+    };
+  }
+
+  async function ensureProfile() {
+    if (!user) throw new Error('Not signed in');
+    if (isGuest()) return guestProfile();
+    const { data: existing, error } = await sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
+    if (error) throw error;
+    if (existing) return mapProfile(existing);
+    const row = {
+      id: user.id,
+      email: user.email || '',
+      full_name: (user.email || 'user').split('@')[0]
+    };
+    const { data: created, error: ie } = await sb.from('profiles').insert(row).select().single();
+    if (ie) throw ie;
+    return mapProfile(created);
+  }
+
+  async function getProfile() {
+    if (isGuest()) return guestProfile();
+    if (!sb) initClient();
+    return ensureProfile();
+  }
+
+  async function updateProfile(fields) {
+    if (!user) throw new Error('Not signed in');
+    if (isGuest()) {
+      // Appearance only — stays on this device, never written to DB
+      const theme = ['light', 'dark', 'system'].includes(fields.theme) ? fields.theme : 'system';
+      const accent = ['purple', 'cyan', 'blue', 'peach', 'matcha', 'rose', 'sky', 'honey', 'ink', 'citrus'].includes(fields.accentColor) ? fields.accentColor : 'purple';
+      const lang = ['en', 'vi', 'ja'].includes(fields.uiLanguage) ? fields.uiLanguage : 'en';
+      if (typeof Theme !== 'undefined') Theme.applyPrefs({ theme, accent_color: accent });
+      if (typeof I18n !== 'undefined') I18n.set(lang, { refresh: false });
+      return { ...guestProfile(), theme, accentColor: accent, uiLanguage: lang };
+    }
+    const patch = {
+      full_name: fields.fullName ?? '',
+      username: fields.username ? String(fields.username).trim() : null,
+      email: fields.email ?? user.email ?? '',
+      bio: fields.bio ?? '',
+      country: fields.country ?? '',
+      native_language: fields.nativeLanguage || 'Vietnamese',
+      learning_languages: fields.learningLanguages || [],
+      preferred_mode: fields.preferredMode === 'quiz' ? 'quiz' : 'flashcards',
+      theme: ['light', 'dark', 'system'].includes(fields.theme) ? fields.theme : 'system',
+      accent_color: ['purple', 'cyan', 'blue', 'peach', 'matcha', 'rose', 'sky', 'honey', 'ink', 'citrus'].includes(fields.accentColor) ? fields.accentColor : 'purple',
+      ui_language: ['en', 'vi', 'ja'].includes(fields.uiLanguage) ? fields.uiLanguage : 'en',
+      updated_at: now()
+    };
+    if (fields.avatarUrl != null) patch.avatar_url = fields.avatarUrl || null;
+
+    const { data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single();
+    if (error) throw error;
+
+    // Sync email in Auth if changed
+    if (fields.email && fields.email !== user.email) {
+      const { data: authRes, error: ae } = await sb.auth.updateUser({ email: fields.email });
+      if (ae) throw ae;
+      user = authRes.user;
+    }
+    return mapProfile(r);
+  }
+
+  async function uploadAvatar(file) {
+    const tx = (k, fallback) => (typeof I18n !== 'undefined' ? I18n.t(k) : fallback);
+    if (isGuest()) guestBlocked();
+    if (!user) throw new Error(tx('notSignedIn', 'Not signed in'));
+    if (!file) throw new Error(tx('noFile', 'No file selected'));
+    if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) throw new Error(tx('avatarType', 'Avatar must be JPG, PNG, WEBP or GIF.'));
+    if (file.size > 2 * 1024 * 1024) throw new Error(tx('avatarSize', 'Avatar must be under 2MB.'));
+
+    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+    const path = `${user.id}/avatar.${ext}`;
+    const { error: upErr } = await sb.storage.from('avatars').upload(path, file, { upsert: true, contentType: file.type });
+    if (upErr) throw upErr;
+    const { data } = sb.storage.from('avatars').getPublicUrl(path);
+    const url = `${data.publicUrl}?t=${Date.now()}`;
+    const { data: r, error } = await sb.from('profiles').update({ avatar_url: url, updated_at: now() }).eq('id', user.id).select().single();
+    if (error) throw error;
+    return mapProfile(r);
+  }
+
+  async function changePassword(newPassword) {
+    if (isGuest()) guestBlocked();
+    if (!sb) initClient();
+    const { data: res, error } = await sb.auth.updateUser({ password: newPassword });
+    if (error) throw error;
+    user = res.user;
+    return res;
+  }
+
+  async function deleteAccount() {
+    if (isGuest()) guestBlocked();
+    if (!sb) initClient();
+    const { error } = await sb.rpc('delete_own_account');
+    if (error) throw error;
+    user = null;
+    data = { decks: [], cards: [], history: [] };
+    try { await sb.auth.signOut(); } catch (_) {}
+  }
+
+  return {
+    configured, initClient, load, get: () => data, getUser: () => user,
+    isGuest, enterGuest, exitGuest, hasGuestData, snapshotGuestForMigrate, migratePendingGuestData,
+    createDeck, updateDeck, removeDeck, createCard, createCardsBulk, updateCard, removeCard,
+    upsertProgress, addHistory, updateHistory, seedSamples,
+    getSession, signUp, signIn, resetPassword, signOut, onAuthChange, setPersistPreference,
+    getProfile, updateProfile, uploadAvatar, changePassword, deleteAccount,
+    exportJSON, uid, now, errMsg, onError: null
+  };
+})();
