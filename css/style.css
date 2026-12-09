@@ -228,7 +228,8 @@ nav.side-nav a svg { flex-shrink: 0; }
 body.mode-learn .mobile-tab,
 body.mode-auth .mobile-tab,
 body:has(.overlay) .mobile-tab,
-body:has(.study-shell) .mobile-tab { display: none !important; }
+body:has(.study-shell) .mobile-tab,
+body:has(.quiz-shell) .mobile-tab { display: none !important; }
 body.mode-auth .side { display: none !important; }
 body.mode-auth #appShell { grid-template-columns: 1fr; }
 body.mode-auth main#view { padding-bottom: 16px; max-width: 520px; margin: 0 auto; }
@@ -301,12 +302,14 @@ main#view {
   overflow-x: hidden;
 }
 body.mode-learn,
-body:has(.study-shell) {
+body:has(.study-shell),
+body:has(.quiz-shell) {
   overflow: hidden;
   height: 100dvh;
 }
 body.mode-learn #appShell,
-body:has(.study-shell) #appShell {
+body:has(.study-shell) #appShell,
+body:has(.quiz-shell) #appShell {
   height: 100dvh;
   min-height: 100dvh;
   overflow: hidden;
@@ -314,13 +317,15 @@ body:has(.study-shell) #appShell {
   align-items: stretch;
 }
 body.mode-learn .side,
-body:has(.study-shell) .side {
+body:has(.study-shell) .side,
+body:has(.quiz-shell) .side {
   height: 100dvh;
   max-height: 100dvh;
   overflow: auto;
 }
 body.mode-learn main#view,
-body:has(.study-shell) main#view {
+body:has(.study-shell) main#view,
+body:has(.quiz-shell) main#view {
   height: 100%;
   max-height: 100dvh;
   min-height: 0;
@@ -332,14 +337,18 @@ body:has(.study-shell) main#view {
   align-self: stretch;
 }
 body.mode-learn main#view > .study-shell,
-body:has(.study-shell) main#view > .study-shell {
+body:has(.study-shell) main#view > .study-shell,
+body.mode-learn main#view > .quiz-shell,
+body:has(.quiz-shell) main#view > .quiz-shell {
   flex: 1 1 auto;
   min-height: 0;
   height: auto;
   max-height: 100%;
 }
 body.mode-learn main#view:has(.study-summary),
-body:has(.study-summary) main#view {
+body:has(.study-summary) main#view,
+body.mode-learn main#view:has(.quiz-shell-summary),
+body:has(.quiz-shell-summary) main#view {
   overflow: auto;
 }
 h1 {
@@ -1000,19 +1009,72 @@ th {
   .flip .face, .swipe { transition: none !important; }
 }
 
-/* Quiz */
-.q { text-align: center; margin: 10px 0; padding: 26px; }
-.q h2 { font-size: 30px; margin: 0.2em 0; }
-.opts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }
+/* Quiz — fit one viewport like flashcards */
+.quiz-shell {
+  max-width: 720px;
+  width: 100%;
+  height: 100%;
+  margin: 0 auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.quiz-shell > .back-link {
+  flex-shrink: 0;
+  margin-bottom: 0;
+  min-height: 40px;
+}
+.quiz-top {
+  flex-shrink: 0;
+}
+.quiz-top h1 { margin: 0; font-size: clamp(1.25rem, 4vw, 1.75rem); }
+.quiz-top .row { margin: 0 0 6px; align-items: baseline; }
+.quiz-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 12px;
+  overflow: auto;
+}
+.quiz-body > .card.q {
+  flex: 1 1 auto;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.quiz-footer {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  min-height: 48px;
+  padding-bottom: 2px;
+}
+.quiz-footer .btn { min-width: 120px; }
+.q { text-align: center; margin: 0; padding: clamp(16px, 3dvh, 26px); }
+.q h2 { font-size: clamp(1.35rem, 5vw, 1.9rem); margin: 0.2em 0; overflow-wrap: anywhere; }
+.opts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 0;
+}
 .opt {
   background: var(--surface);
   color: var(--text-primary);
   border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 15px;
+  padding: 14px;
   font: inherit;
   cursor: pointer;
   text-align: left;
+  min-height: 48px;
   transition: border-color var(--transition), transform var(--transition), background var(--transition), box-shadow var(--transition);
 }
 .opt:disabled { cursor: default; }
@@ -1637,7 +1699,8 @@ th {
   line-height: 1.45;
 }
 body.mode-learn .guest-banner,
-body:has(.study-shell) .guest-banner { display: none !important; }
+body:has(.study-shell) .guest-banner,
+body:has(.quiz-shell) .guest-banner { display: none !important; }
 .guest-banner .banner-acts {
   display: flex;
   flex-wrap: wrap;
@@ -1930,6 +1993,7 @@ code {
   .mobile-tab { display: grid; }
   body.mode-learn .mobile-tab,
   body:has(.study-shell) .mobile-tab,
+  body:has(.quiz-shell) .mobile-tab,
   body:has(.overlay) .mobile-tab,
   body.mode-auth .mobile-tab { display: none !important; }
   .mobile-only-tools { display: block; }
@@ -1937,7 +2001,8 @@ code {
 
   main#view { padding: 14px 12px calc(92px + env(safe-area-inset-bottom, 0px)); }
   body.mode-learn main#view,
-  body:has(.study-shell) main#view {
+  body:has(.study-shell) main#view,
+  body:has(.quiz-shell) main#view {
     padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -1954,8 +2019,6 @@ code {
     bottom: calc(76px + env(safe-area-inset-bottom, 0px));
     max-width: none;
   }
-  body.mode-learn .guest-banner { bottom: 12px; }
-
   #toasts {
     right: 10px;
     left: 10px;
@@ -2144,9 +2207,11 @@ code {
 @media (max-height: 500px) {
   body.mode-learn main#view { padding-top: 6px; padding-bottom: 6px; }
   .study-shell { gap: 4px; }
+  .quiz-shell { gap: 4px; }
   .study-hint { display: none; }
   .study-progress .bar { height: 6px; }
   .face { padding: 12px 10px; }
+  .q { padding: 12px 10px; }
   .mark-btn { min-height: 44px; font-size: 14px; }
   .flip-cue { margin-top: 8px !important; font-size: 12px; }
 }

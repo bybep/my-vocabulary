@@ -1,6 +1,7 @@
 /* Views and actions. Hash routes: #/ #/decks #/deck/:id #/study/:id #/quiz/:id #/stats #/login */
 let D = { decks: [], cards: [], history: [] };
 let currentProfile = null; // cached profile for dashboard / sidebar
+let pendingLearn = null; // { mode, id, pool, dir } when starting study/quiz from deck modal
 const $ = s => document.querySelector(s);
 const V = () => $('#view');
 const { esc } = UI;
@@ -569,12 +570,20 @@ function pickLearnScope(id, mode) {
     return all;
   };
   if (mode === 'study') {
-    o.querySelector('#scopeGo').onclick = () => { o.close(); study(id, buildPool()); };
+    o.querySelector('#scopeGo').onclick = () => {
+      o.close();
+      pendingLearn = { mode: 'study', id, pool: buildPool() };
+      const target = `#/study/${id}`;
+      if (location.hash === target) study(id, pendingLearn.pool);
+      else location.hash = target;
+    };
   } else {
     o.querySelectorAll('[data-dir]').forEach(b => b.onclick = () => {
-      const pool = buildPool();
       o.close();
-      quiz(id, pool, b.dataset.dir);
+      pendingLearn = { mode: 'quiz', id, pool: buildPool(), dir: b.dataset.dir };
+      const target = `#/quiz/${id}`;
+      if (location.hash === target) quiz(id, pendingLearn.pool, pendingLearn.dir);
+      else location.hash = target;
     });
   }
 }
@@ -773,7 +782,11 @@ function deckDetail(id) {
 /* ---------- Flashcards ---------- */
 function study(id, pool) {
   const deck = deckOf(id); if (!deck) return notFound();
-  let cards = pool?.length ? [...pool] : cardsOf(id);
+  const pending = pendingLearn && pendingLearn.mode === 'study' && pendingLearn.id === id ? pendingLearn : null;
+  if (pending) pendingLearn = null;
+  let cards = (pool?.length ? pool : pending?.pool)?.length
+    ? [...(pool?.length ? pool : pending.pool)]
+    : cardsOf(id);
   if (!cards.length) {
     V().innerHTML = `<a href="#/deck/${id}" class="back-link">← ${esc(deck.title)}</a>` +
       (deck.isOwner ? empty('🃏', I18n.t('noCardsStudy'), I18n.t('addSomeFirst'), 'newCard', I18n.t('addCard'), id)
@@ -1174,13 +1187,36 @@ function study(id, pool) {
 /* ---------- Quiz ---------- */
 function quiz(id, pool, presetDir) {
   const deck = deckOf(id); if (!deck) return notFound();
-  const cs = pool?.length ? [...pool] : cardsOf(id);
-  const back = `<a href="#/deck/${id}" class="muted">← ${esc(deck.title)}</a>`;
+  const pending = pendingLearn && pendingLearn.mode === 'quiz' && pendingLearn.id === id ? pendingLearn : null;
+  if (pending) pendingLearn = null;
+  const cs = (pool?.length ? pool : pending?.pool)?.length
+    ? [...(pool?.length ? pool : pending.pool)]
+    : cardsOf(id);
+  const dir0 = presetDir || pending?.dir;
+  const deckHref = `#/deck/${id}`;
+  const leaveQuiz = () => {
+    keyHandler = null;
+    // Same-hash click does not fire hashchange — navigate explicitly
+    if (location.hash === deckHref) deckDetail(id);
+    else location.hash = deckHref;
+  };
+  const backHtml = () =>
+    `<a href="${deckHref}" class="back-link" data-quiz-back>← ${esc(deck.title)}</a>`;
+  const bindBack = () => {
+    V().querySelector('[data-quiz-back]')?.addEventListener('click', e => {
+      e.preventDefault();
+      leaveQuiz();
+    });
+  };
   const norm = s => s.trim().toLowerCase();
   const uniq = k => new Set(cs.map(c => norm(c[k]))).size;
   if (cs.length < 4 || uniq('front') < 4 || uniq('back') < 4) {
-    V().innerHTML = back + empty('❓', I18n.t('notEnoughQuiz'), I18n.t('notEnoughQuizHint', { n: cs.length }),
-      deck.isOwner ? 'newCard' : null, I18n.t('addCard'), id);
+    V().innerHTML = `<div class="quiz-shell">${backHtml()}${empty('❓', I18n.t('notEnoughQuiz'), I18n.t('notEnoughQuizHint', { n: cs.length }),
+      deck.isOwner ? 'newCard' : null, I18n.t('addCard'), id)}</div>`;
+    bindBack();
+    keyHandler = e => {
+      if (e.key === 'Escape') { e.preventDefault(); leaveQuiz(); }
+    };
     return;
   }
   function run(dir) {
@@ -1188,12 +1224,23 @@ function quiz(id, pool, presetDir) {
     let n = 0, ok = 0;
     const show = () => {
       const c = qs[n], correct = c[a];
-      const pool = [...new Map(cs.filter(x => norm(x[a]) !== norm(correct)).map(x => [norm(x[a]), x[a]])).values()];
-      const opts = shuffle([correct, ...shuffle(pool).slice(0, 3)]);
-      V().innerHTML = back + `<div class="row"><h1>${I18n.t('quiz')}</h1><span class="muted">${n + 1} / ${qs.length}</span></div><div class="bar"><i style="width:${n / qs.length * 100}%"></i></div>
-      <div class="card q"><small class="muted">${dir === 'fb' ? I18n.t('whatMeaning') : I18n.t('whichWord')}</small><h2>${esc(c[q])}</h2></div>
-      <div class="opts">${opts.map(o => `<button class="opt" data-o="${esc(o)}">${esc(o)}</button>`).join('')}</div>
-      <div class="row end"><button class="btn" id="nx" hidden>${n === qs.length - 1 ? I18n.t('seeResults') : I18n.t('next')}</button></div>`;
+      const poolOpts = [...new Map(cs.filter(x => norm(x[a]) !== norm(correct)).map(x => [norm(x[a]), x[a]])).values()];
+      const opts = shuffle([correct, ...shuffle(poolOpts).slice(0, 3)]);
+      V().innerHTML = `<div class="quiz-shell">
+        ${backHtml()}
+        <div class="quiz-top">
+          <div class="row"><h1>${I18n.t('quiz')}</h1><span class="muted">${n + 1} / ${qs.length}</span></div>
+          <div class="bar"><i style="width:${((n + 1) / qs.length) * 100}%"></i></div>
+        </div>
+        <div class="quiz-body">
+          <div class="card q"><small class="muted">${dir === 'fb' ? I18n.t('whatMeaning') : I18n.t('whichWord')}</small><h2>${esc(c[q])}</h2></div>
+          <div class="opts">${opts.map(o => `<button type="button" class="opt" data-o="${esc(o)}">${esc(o)}</button>`).join('')}</div>
+        </div>
+        <div class="quiz-footer">
+          <button type="button" class="btn" id="nx" hidden>${n === qs.length - 1 ? I18n.t('seeResults') : I18n.t('next')}</button>
+        </div>
+      </div>`;
+      bindBack();
       V().querySelectorAll('.opt').forEach(b => b.onclick = async () => {
         const good = b.dataset.o === correct; if (good) ok++;
         V().querySelectorAll('.opt').forEach(x => { x.disabled = true; if (x.dataset.o === correct) x.classList.add('good'); });
@@ -1202,23 +1249,53 @@ function quiz(id, pool, presetDir) {
         $('#nx').hidden = false; $('#nx').focus();
       });
       $('#nx').onclick = () => { ++n < qs.length ? show() : finish(); };
+      keyHandler = e => {
+        if (e.target.closest('input,textarea,select,[contenteditable]') || document.querySelector('.overlay')) return;
+        if (e.key === 'Escape') { e.preventDefault(); leaveQuiz(); }
+      };
     };
     const finish = async () => {
       const t = Store.now();
       try {
         await Store.addHistory({ deckId: id, type: 'quiz', totalQuestions: qs.length, correctAnswers: ok, incorrectAnswers: qs.length - ok, studiedAt: t });
       } catch (e) { UI.toast(Store.errMsg(e), 'err'); }
-      V().innerHTML = back + `<h1>${I18n.t('results')}</h1><div class="card center"><h2>${Math.round(ok / qs.length * 100)}%</h2><p>${I18n.t('scoreOf')} ${ok} / ${qs.length}</p>
-      <div class="stats"><div class="stat good"><b>${ok}</b><span>${I18n.t('correct')}</span></div><div class="stat bad"><b>${qs.length - ok}</b><span>${I18n.t('incorrect')}</span></div></div>
-      <button class="btn" id="re">${I18n.t('retryQuiz')}</button> <a class="btn ghost" href="#/stats">${I18n.t('stats')}</a></div>`;
+      V().innerHTML = `<div class="quiz-shell quiz-shell-summary">
+        ${backHtml()}
+        <div class="quiz-body">
+          <h1>${I18n.t('results')}</h1>
+          <div class="card center"><h2>${Math.round(ok / qs.length * 100)}%</h2><p>${I18n.t('scoreOf')} ${ok} / ${qs.length}</p>
+          <div class="stats"><div class="stat good"><b>${ok}</b><span>${I18n.t('correct')}</span></div><div class="stat bad"><b>${qs.length - ok}</b><span>${I18n.t('incorrect')}</span></div></div>
+          <div class="acts center" style="justify-content:center;margin-top:16px">
+            <button type="button" class="btn" id="re">${I18n.t('retryQuiz')}</button>
+            <a class="btn ghost" href="#/stats">${I18n.t('stats')}</a>
+          </div></div>
+        </div>
+      </div>`;
+      bindBack();
       $('#re').onclick = () => quiz(id, cs);
+      keyHandler = e => {
+        if (e.key === 'Escape') { e.preventDefault(); leaveQuiz(); }
+      };
     };
     show();
   }
-  if (presetDir) run(presetDir);
+  if (dir0) run(dir0);
   else {
-    V().innerHTML = back + `<h1>${esc(I18n.t('quizTitle', { title: deck.title }))}</h1><div class="card"><p>${I18n.t('quizDirection', { n: cs.length })}</p><div class="row"><button class="btn" data-d="fb">${I18n.t('wordToMeaning')}</button><button class="btn" data-d="bf">${I18n.t('meaningToWord')}</button></div></div>`;
+    V().innerHTML = `<div class="quiz-shell">
+      ${backHtml()}
+      <div class="quiz-body">
+        <h1>${esc(I18n.t('quizTitle', { title: deck.title }))}</h1>
+        <div class="card"><p>${I18n.t('quizDirection', { n: cs.length })}</p>
+          <div class="row"><button type="button" class="btn" data-d="fb">${I18n.t('wordToMeaning')}</button>
+          <button type="button" class="btn" data-d="bf">${I18n.t('meaningToWord')}</button></div>
+        </div>
+      </div>
+    </div>`;
+    bindBack();
     V().querySelectorAll('[data-d]').forEach(b => b.onclick = () => run(b.dataset.d));
+    keyHandler = e => {
+      if (e.key === 'Escape') { e.preventDefault(); leaveQuiz(); }
+    };
   }
 }
 
