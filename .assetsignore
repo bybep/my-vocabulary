@@ -1,0 +1,8 @@
+.git
+.gitignore
+.wrangler
+node_modules
+supabase/.temp
+*.zip
+README.md
+wrangler.toml
