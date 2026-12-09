@@ -43,12 +43,13 @@ const ProfilePage = (() => {
 
     const t = (k) => I18n.t(k);
     const guest = Store.isGuest();
+    const logoutIcon = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`;
+
     V().innerHTML = `
     <div class="welcome"><div>
       <h1>${t('profileTitle')}</h1>
       <p class="muted">${guest ? t('guestProfileHint') : t('profileHint')}</p>
-    </div>
-    <button class="btn" type="button" id="saveProfile">${t('save')}</button></div>
+    </div></div>
 
     <form id="profileForm" class="profile" novalidate>
       <section class="card profile-sec"${guest ? ' hidden' : ''}>
@@ -102,7 +103,6 @@ const ProfilePage = (() => {
         <h2>${t('sectionSecurity')}</h2>
         ${guest ? `<p class="muted">${t('guestProfileHint')}</p>
         <div class="row" style="margin-top:12px">
-          <button type="button" class="btn ghost" data-act="logout">${t('logout')}</button>
           <button type="button" class="btn" id="guestGoSignup">${t('signInToSave')}</button>
         </div>` : `
         <p>${t('emailVerification')}
@@ -124,7 +124,6 @@ const ProfilePage = (() => {
         </div>
         <div id="pwRulesProfile" class="pw-rules muted"><small>${t('pwHintChange')}</small></div>
         <div class="row" style="margin-top:12px">
-          <button type="button" class="btn ghost" data-act="logout">${t('logout')}</button>
           <button type="button" class="btn danger" id="deleteAccount">${t('deleteAccount')}</button>
         </div>`}
       </section>
@@ -134,7 +133,7 @@ const ProfilePage = (() => {
         <div class="acts mobile-tools-acts">
           <button class="btn ghost" data-act="seed" type="button">${t('sampleDecks')}</button>
           <button class="btn outline" data-act="export" type="button">${t('export')}</button>
-          ${guest ? `<button class="btn" data-act="goAuth" type="button">${t('signInSignUp')}</button>` : `<button class="btn link" data-act="logout" type="button">${t('logout')}</button>`}
+          ${guest ? `<button class="btn" data-act="goAuth" type="button">${t('signInSignUp')}</button>` : ''}
         </div>
         <p class="muted" style="margin:10px 0 6px">${t('theme')}</p>
         <div class="theme-switch" role="group" aria-label="${t('theme')}">
@@ -191,8 +190,10 @@ const ProfilePage = (() => {
       </section>
 
       <p class="err" id="profileErr" role="alert"></p>
-      <div class="row end">
-        <button class="btn" type="submit">${t('save')}</button>
+      <div class="profile-footer">
+        <button type="button" class="profile-logout" data-act="logout">${logoutIcon}<span>${t('logout')}</span></button>
+        <span class="profile-footer-sep" aria-hidden="true"></span>
+        <button class="btn profile-save" type="submit">${t('save')}</button>
       </div>
     </form>`;
 
@@ -307,9 +308,7 @@ const ProfilePage = (() => {
       const v = readForm(fm);
       const bad = validate(v);
       if (bad) { err.textContent = bad; UI.toast(bad, 'err'); return; }
-      const btn = document.querySelector('#saveProfile');
-      const btn2 = fm.querySelector('[type="submit"]');
-      if (btn) btn.disabled = true;
+      const btn2 = fm.querySelector('.profile-save, [type="submit"]');
       if (btn2) btn2.disabled = true;
       try {
         if (!Store.isGuest() && pendingAvatarFile) {
@@ -334,13 +333,11 @@ const ProfilePage = (() => {
         err.textContent = msg;
         UI.toast(msg, 'err');
       } finally {
-        if (btn) btn.disabled = false;
         if (btn2) btn2.disabled = false;
       }
     };
 
     fm.onsubmit = e => { e.preventDefault(); save(); };
-    document.querySelector('#saveProfile').onclick = save;
 
     const delBtn = document.querySelector('#deleteAccount');
     if (delBtn) delBtn.onclick = async () => {

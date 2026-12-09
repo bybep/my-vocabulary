@@ -442,7 +442,7 @@ function showForgotPassword(prefill = '') {
     <p class="muted">${I18n.t('resetHint')}</p>
     <label>${I18n.t('email')} *<input type="email" id="resetEmail" value="${esc(prefill)}" placeholder="you@email.com" autocomplete="email"></label>
     <p class="err" id="resetErr" role="alert"></p>
-    <div class="row end">
+    <div class="row end modal-actions">
       <button type="button" class="btn ghost" data-x>${I18n.t('cancel')}</button>
       <button type="button" class="btn" id="resetGo">${I18n.t('sendReset')}</button>
     </div>`);
@@ -556,7 +556,7 @@ function pickLearnScope(id, mode) {
     ${mode === 'quiz' ? `<p class="muted" style="margin-top:12px">${I18n.t('quizDirection', { n: all.length })}</p>
       <div class="row"><button type="button" class="btn ghost" data-dir="fb">${I18n.t('wordToMeaning')}</button>
       <button type="button" class="btn ghost" data-dir="bf">${I18n.t('meaningToWord')}</button></div>` : ''}
-    <div class="row end" style="margin-top:14px">
+    <div class="row end modal-actions" style="margin-top:14px">
       <button type="button" class="btn ghost" data-x>${I18n.t('cancel')}</button>
       ${mode === 'study' ? `<button type="button" class="btn" id="scopeGo">${I18n.t('startStudy')}</button>` : `<span class="muted">${I18n.t('quiz')}</span>`}
     </div>`);
@@ -840,7 +840,7 @@ function study(id, pool) {
   function showSummary() {
     keyHandler = null;
     V().innerHTML = `<div class="study-shell">
-      <a href="#/deck/${id}" class="back-link">← ${esc(deck.title)}</a>
+      <a href="#/decks" class="back-link">${I18n.t('backDecks')}</a>
       <div class="study-summary card">
         <h1>${I18n.t('sessionDone')}</h1>
         <div class="stats">
@@ -851,7 +851,7 @@ function study(id, pool) {
         <div class="acts center" style="justify-content:center;margin-top:16px">
           <button type="button" class="btn" id="reviewMissed">${I18n.t('reviewMissed')}</button>
           <button type="button" class="btn outline" id="restartAll">${I18n.t('restartAll')}</button>
-          <a class="btn ghost" href="#/deck/${id}">${I18n.t('backDecks')}</a>
+          <a class="btn ghost" href="#/decks">${I18n.t('backDecks')}</a>
         </div>
       </div>
     </div>`;
@@ -868,7 +868,7 @@ function study(id, pool) {
     const mobileHint = window.matchMedia('(max-width: 760px)').matches;
     V().innerHTML = `<div class="study-shell">
       <div class="study-top">
-        <a href="#/deck/${id}" class="back-link">← ${esc(deck.title)}</a>
+        <a href="#/decks" class="back-link">${I18n.t('backDecks')}</a>
         <button type="button" class="btn ghost sm" id="shuf">${I18n.t('shuffle')}</button>
       </div>
       <div class="study-progress">
@@ -908,10 +908,6 @@ function study(id, pool) {
       </div>
       <p class="study-hint" id="studyHint">${mobileHint ? I18n.t('swipeHintMobileNav') : I18n.t('swipeHintDesktop')}</p>
       <div class="study-controls">
-        <div class="nav-pair">
-          <button type="button" class="btn ghost sm" id="prev"${i ? '' : ' disabled'}>${I18n.t('prev')}</button>
-          <button type="button" class="btn ghost sm" id="next">${I18n.t('next')}</button>
-        </div>
         <div class="mark-pair">
           <button type="button" class="btn danger mark-btn" id="no" ${flipped ? '' : 'disabled'}>${I18n.t('notMastered')} <kbd>N</kbd></button>
           <button type="button" class="btn ok mark-btn" id="yes" ${flipped ? '' : 'disabled'}>${I18n.t('mastered')} <kbd>M</kbd></button>
@@ -927,8 +923,6 @@ function study(id, pool) {
     const swipe = swipeEl();
     $('#speakFront')?.addEventListener('click', e => { e.stopPropagation(); speakText(cardView(cards[i]).term, deck); });
     $('#speakBack')?.addEventListener('click', e => { e.stopPropagation(); speakText(cardView(cards[i]).term, deck); });
-    $('#prev').onclick = () => go({ step: -1, side: 1 });
-    $('#next').onclick = () => go({ step: 1, side: -1 });
     $('#yes').onclick = () => go({ step: 1, side: 1, grade: true });
     $('#no').onclick = () => go({ step: 1, side: -1, grade: false });
     $('#shuf').onclick = () => {
@@ -1100,12 +1094,13 @@ function study(id, pool) {
       return;
     }
     if (step > 0 && i >= cards.length - 1) {
-      const flySide = side || -1;
+      const flySide = side || 1;
       flyOut(flySide, () => { busy = false; showSummary(); });
       return;
     }
     const target = i + step;
-    const flySide = side || (step > 0 ? -1 : 1);
+    // Match swipe: next flies right (+1), previous flies left (-1)
+    const flySide = side || (step > 0 ? 1 : -1);
     flyOut(flySide, () => {
       busy = false;
       showCardAt(target, -flySide, true);
@@ -1148,14 +1143,25 @@ function study(id, pool) {
     }
   }
 
+  const leaveStudy = () => {
+    keyHandler = null;
+    location.hash = '#/decks';
+  };
+
   keyHandler = e => {
     if (busy || e.target.closest('input,textarea,select,[contenteditable]') || document.querySelector('.overlay')) return;
-    if (e.key === 'ArrowRight') { e.preventDefault(); go({ step: 1, side: -1 }); }
-    else if (e.key === 'ArrowLeft') { e.preventDefault(); go({ step: -1, side: 1 }); }
+    if (e.key === 'Escape') { e.preventDefault(); leaveStudy(); return; }
+    if (e.key === 'ArrowRight') { e.preventDefault(); go({ step: 1, side: 1 }); }
+    else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      // First card: ← exits to deck (same as “← Backend”)
+      if (i <= 0) leaveStudy();
+      else go({ step: -1, side: -1 });
+    }
     else if (e.key === ' ') { e.preventDefault(); toggleFlip(); }
     else if ((e.key === 'm' || e.key === 'M') && flipped) go({ step: 1, side: 1, grade: true });
     else if ((e.key === 'n' || e.key === 'N') && flipped) go({ step: 1, side: -1, grade: false });
-    else if ((e.key === 'z' || e.key === 'Z' || e.key === 'Backspace') && undoStack.length) {
+    else if ((e.key === 'z' || e.key === 'Z') && undoStack.length) {
       e.preventDefault();
       undoLast();
     }
@@ -2297,7 +2303,7 @@ const acts = {
         <span class="muted" id="bulkPreview"></span>
       </div>
       <p class="err" id="bulkErr"></p>
-      <div class="row end">
+      <div class="row end modal-actions">
         <button type="button" class="btn ghost" data-x>${I18n.t('cancel')}</button>
         <button type="button" class="btn" id="bulkGo">${I18n.t('import')}</button>
       </div>`);

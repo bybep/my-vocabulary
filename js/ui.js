@@ -41,7 +41,7 @@ const UI = (() => {
     label = label || (typeof I18n !== 'undefined' ? I18n.t('delete') : 'Delete');
     const cancel = typeof I18n !== 'undefined' ? I18n.t('cancel') : 'Cancel';
     return new Promise(res => {
-      const o = modal(`<p>${esc(msg)}</p><div class="row end"><button class="btn ghost" data-r="0">${esc(cancel)}</button><button class="btn danger" data-r="1">${esc(label)}</button></div>`);
+      const o = modal(`<p>${esc(msg)}</p><div class="row end modal-actions"><button class="btn ghost" data-r="0">${esc(cancel)}</button><button class="btn danger" data-r="1">${esc(label)}</button></div>`);
       o.onclick = e => {
         const r = e.target.dataset.r;
         if (r !== undefined || e.target === o) { o.close(); res(r === '1'); }
@@ -69,7 +69,7 @@ const UI = (() => {
   function form(title, fields, vals, onSave) {
     const cancel = typeof I18n !== 'undefined' ? I18n.t('cancel') : 'Cancel';
     const saveLabel = typeof I18n !== 'undefined' ? I18n.t('saveBtn') : 'Save';
-    const o = modal(`<h2>${esc(title)}</h2><form novalidate>${fields.map(f => field(f, vals[f.name])).join('')}<p class="err"></p><div class="row end"><button type="button" class="btn ghost" data-x>${esc(cancel)}</button><button class="btn" data-save>${esc(saveLabel)}</button></div></form>`);
+    const o = modal(`<h2>${esc(title)}</h2><form novalidate>${fields.map(f => field(f, vals[f.name])).join('')}<p class="err"></p><div class="row end modal-actions"><button type="button" class="btn ghost" data-x>${esc(cancel)}</button><button class="btn" data-save>${esc(saveLabel)}</button></div></form>`);
     const fm = o.querySelector('form'), err = fm.querySelector('.err'), saveBtn = fm.querySelector('[data-save]');
     fm.querySelector('[data-x]').onclick = o.close;
     fm.onsubmit = async e => {
