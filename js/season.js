@@ -1,6 +1,6 @@
 // Hiệu ứng rơi theo mùa. Dùng: startSeason() hoặc startSeason('autumn')
 const SEASONS = {
-  winter: { colors: ['#ffffff'], size: [2, 5], speed: [25, 60], count: 70 },
+  winter: { colors: ['#ffffff'], size: [5, 11], speed: [25, 55], count: 45 },
   spring: { colors: ['#f7a8c4', '#fbc4d8', '#f48fb1'], size: [5, 9], speed: [30, 60], count: 35 },
   summer: { colors: ['#ffd54a', '#ffe98a'], size: [2, 4], speed: [-30, -10], count: 30 }, // đom đóm bay lên
   autumn: { colors: ['#e9a23b', '#d9702b', '#c9a227'], size: [7, 12], speed: [35, 75], count: 28 },
@@ -14,8 +14,33 @@ function currentSeason(date = new Date()) {
   return 'winter';
 }
 
+// Biểu tượng đứng yên: [góc dưới trái, góc dưới phải]
+const DECOR = {
+  winter: ['⛄', '🎄'],
+  newyear: ['🗻', '🎍'], // tháng 1
+  spring: ['🌸', '🎏'],
+  summer: ['🎐', '🎆'],
+  autumn: ['🎑', '🍁'],
+};
+
+function addDecor(name) {
+  const key = name === 'winter' && new Date().getMonth() === 0 ? 'newyear' : name;
+  const nodes = (DECOR[key] || DECOR.winter).map((icon, i) => {
+    const el = document.createElement('div');
+    el.textContent = icon;
+    el.className = 'season-decor';
+    el.setAttribute('aria-hidden', 'true');
+    el.style.cssText = `position:fixed;bottom:calc(12px + env(safe-area-inset-bottom,0px));` +
+      `${i ? 'right' : 'left'}:12px;font-size:clamp(32px,6vw,56px);pointer-events:none;z-index:65`;
+    document.body.appendChild(el);
+    return el;
+  });
+  return () => nodes.forEach(el => el.remove());
+}
+
 function startSeason(name = currentSeason()) {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return () => {};
+  const removeDecor = addDecor(name);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return removeDecor;
 
   const cfg = SEASONS[name] || SEASONS.winter;
   const canvas = document.createElement('canvas');
@@ -73,15 +98,25 @@ function startSeason(name = currentSeason()) {
       ctx.bezierCurveTo(-p.r, p.r * 0.2, -p.r * 0.7, -p.r, 0, -p.r * 0.5);
       ctx.bezierCurveTo(p.r * 0.7, -p.r, p.r, p.r * 0.2, 0, p.r);
       ctx.fill();
-    } else if (name === 'winter') {
-      ctx.shadowColor = 'rgba(120,120,128,.4)';
+    } else if (name !== 'summer') {
+      // bông tuyết 6 cánh, mỗi cánh có 2 nhánh
+      ctx.rotate(p.a * 0.5);
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = Math.max(1, p.r * 0.18);
+      ctx.lineCap = 'round';
+      ctx.shadowColor = 'rgba(0,0,0,.25)';
       ctx.shadowBlur = 3;
-      ctx.strokeStyle = 'rgba(140,140,148,.55)';
-      ctx.lineWidth = Math.max(0.6, p.r * 0.16);
-      ctx.arc(0, 0, p.r, 0, Math.PI * 2);
-      ctx.fill();
+      for (let i = 0; i < 6; i++) {
+        ctx.moveTo(0, 0);
+        ctx.lineTo(0, -p.r);
+        ctx.moveTo(-p.r * 0.3, -p.r * 0.85);
+        ctx.lineTo(0, -p.r * 0.55);
+        ctx.lineTo(p.r * 0.3, -p.r * 0.85);
+        ctx.rotate(Math.PI / 3);
+      }
       ctx.stroke();
     } else {
+      // đom đóm
       ctx.shadowColor = p.color;
       ctx.shadowBlur = 12;
       ctx.globalAlpha = 0.5 + Math.sin(p.a * 2) * 0.4;
@@ -112,6 +147,7 @@ function startSeason(name = currentSeason()) {
     cancelAnimationFrame(frame);
     removeEventListener('resize', resize);
     canvas.remove();
+    removeDecor();
   };
 }
 

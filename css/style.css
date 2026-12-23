@@ -2199,6 +2199,7 @@ code {
 @media (max-width: 639px) {
   .side { display: none !important; }
   .mobile-tab { display: grid; }
+  .season-decor { bottom: calc(74px + env(safe-area-inset-bottom, 0px)) !important; }
   body.mode-learn .mobile-tab,
   body:has(.study-shell) .mobile-tab,
   body:has(.quiz-shell) .mobile-tab,
