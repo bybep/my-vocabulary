@@ -89,12 +89,49 @@ const Theme = (() => {
     apply(pref);
   }
 
+  let chosenTheme = null;
+  let chosenAccent = null;
+  let saveTicket = 0;
+
+  function persistAppearance() {
+    if (typeof Store === 'undefined' || !Store.getUser?.() || Store.isGuest() || typeof Store.updateAppearance !== 'function') {
+      chosenTheme = null;
+      chosenAccent = null;
+      return;
+    }
+    const ticket = ++saveTicket;
+    const theme = chosenTheme || get();
+    const accentColor = chosenAccent || getAccent();
+    Store.updateAppearance({ theme, accentColor }).then(profile => {
+      if (ticket !== saveTicket) return;
+      chosenTheme = null;
+      chosenAccent = null;
+      if (typeof setCurrentProfile === 'function') setCurrentProfile(profile);
+    }).catch(err => {
+      if (typeof UI !== 'undefined') UI.toast(Store.errMsg(err), 'err');
+    });
+  }
+
+  function chooseTheme(pref) {
+    if (pref !== 'light' && pref !== 'dark' && pref !== 'system') return;
+    chosenTheme = pref;
+    set(pref);
+    persistAppearance();
+  }
+
+  function chooseAccent(name) {
+    if (!accents[name]) name = 'purple';
+    chosenAccent = name;
+    setAccent(name);
+    persistAppearance();
+  }
+
   function bind() {
     document.addEventListener('click', e => {
       const themeBtn = e.target.closest('[data-theme-opt]');
-      if (themeBtn) set(themeBtn.dataset.themeOpt);
+      if (themeBtn) chooseTheme(themeBtn.dataset.themeOpt);
       const accentBtn = e.target.closest('[data-accent-opt]');
-      if (accentBtn) setAccent(accentBtn.dataset.accentOpt);
+      if (accentBtn) chooseAccent(accentBtn.dataset.accentOpt);
     });
     if (window.matchMedia) {
       window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -104,11 +141,40 @@ const Theme = (() => {
   }
 
   function applyPrefs(p = {}) {
-    if (p.theme) set(p.theme);
-    if (p.accent_color || p.accentColor) setAccent(p.accent_color || p.accentColor);
+    const theme = chosenTheme || p.theme;
+    const accent = chosenAccent || p.accent_color || p.accentColor;
+    if (theme) set(theme);
+    if (accent) setAccent(accent);
     // Do not refresh whole app here — Profile render already applies language
     if (p.ui_language || p.uiLanguage) I18n.set(p.ui_language || p.uiLanguage, { refresh: false });
   }
 
-  return { get, set, apply, bind, getAccent, setAccent, applyAccent, applyPrefs };
+  function reconcileProfile(p = {}) {
+    const storedTheme = localStorage.getItem(KEY);
+    const storedAccent = localStorage.getItem(ACCENT_KEY);
+    const profileTheme = p.theme || 'system';
+    const profileAccent = p.accent_color || p.accentColor || 'purple';
+    // Sidebar used to save only on this device. If the account is still the default,
+    // keep the local choice and write it back so reload does not flip to light.
+    const theme = chosenTheme || (
+      profileTheme === 'system' && (storedTheme === 'light' || storedTheme === 'dark')
+        ? storedTheme
+        : profileTheme
+    );
+    const accent = chosenAccent || (
+      profileAccent === 'purple' && storedAccent && accents[storedAccent] && storedAccent !== 'purple'
+        ? storedAccent
+        : profileAccent
+    );
+    set(theme);
+    setAccent(accent);
+    if (theme !== profileTheme || accent !== profileAccent) {
+      chosenTheme = theme;
+      chosenAccent = accent;
+      persistAppearance();
+    }
+    if (p.ui_language || p.uiLanguage) I18n.set(p.ui_language || p.uiLanguage, { refresh: false });
+  }
+
+  return { get, set, apply, bind, getAccent, setAccent, applyAccent, applyPrefs, chooseTheme, chooseAccent, reconcileProfile };
 })();

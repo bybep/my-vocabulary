@@ -3157,7 +3157,7 @@ async function bootApp() {
       setCurrentProfile(p);
       // First login sync: apply saved language once from profile (skip forcing for guest)
       if (!Store.isGuest() && p.uiLanguage) I18n.set(p.uiLanguage, { refresh: false });
-      Theme.applyPrefs({ theme: p.theme, accent_color: p.accentColor });
+      Theme.reconcileProfile({ theme: p.theme, accent_color: p.accentColor });
       I18n.applyNav();
     } catch (_) { /* profile.sql may not be applied yet */ }
     if (!Store.isGuest() && !D.decks.some(d => d.isOwner)) {

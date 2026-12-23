@@ -24,7 +24,7 @@ const ProfilePage = (() => {
       profile = await Store.getProfile();
       if (typeof setCurrentProfile === 'function') setCurrentProfile(profile);
       // Theme/accent only — do NOT reset language from DB (would undo EN/JA selection)
-      Theme.applyPrefs({
+      Theme.reconcileProfile({
         theme: profile.theme,
         accent_color: profile.accentColor
       });
@@ -272,7 +272,6 @@ const ProfilePage = (() => {
       btn.onclick = () => {
         const sel = fm.querySelector('[name="accentColor"]');
         if (sel) sel.value = btn.dataset.accentOpt;
-        Theme.setAccent(btn.dataset.accentOpt);
       };
     });
     fm.querySelectorAll('[data-theme-opt]').forEach(btn => {
@@ -282,8 +281,8 @@ const ProfilePage = (() => {
       });
     });
 
-    fm.querySelector('[name="theme"]').onchange = e => Theme.set(e.target.value);
-    fm.querySelector('[name="accentColor"]').onchange = e => Theme.setAccent(e.target.value);
+    fm.querySelector('[name="theme"]').onchange = e => Theme.chooseTheme(e.target.value);
+    fm.querySelector('[name="accentColor"]').onchange = e => Theme.chooseAccent(e.target.value);
     fm.querySelector('[name="uiLanguage"]').onchange = e => {
       const lang = e.target.value;
       // Keep in-memory profile in sync so a re-render won't fight the choice before Save

@@ -969,6 +969,26 @@ const Store = (() => {
     return ensureProfile();
   }
 
+  async function updateAppearance(fields = {}) {
+    if (!user) throw new Error('Not signed in');
+    const theme = ['light', 'dark', 'system'].includes(fields.theme) ? fields.theme : null;
+    const accent = ['purple', 'cyan', 'blue', 'peach', 'matcha', 'rose', 'sky', 'honey', 'ink', 'citrus'].includes(fields.accentColor)
+      ? fields.accentColor
+      : null;
+    if (isGuest()) {
+      if (theme && typeof Theme !== 'undefined') Theme.set(theme);
+      if (accent && typeof Theme !== 'undefined') Theme.setAccent(accent);
+      return guestProfile();
+    }
+    await ensureProfile();
+    const patch = { updated_at: now() };
+    if (theme) patch.theme = theme;
+    if (accent) patch.accent_color = accent;
+    const { data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single();
+    if (error) throw error;
+    return mapProfile(r);
+  }
+
   async function updateProfile(fields) {
     if (!user) throw new Error('Not signed in');
     if (isGuest()) {
@@ -1054,7 +1074,7 @@ const Store = (() => {
     upsertProgress, recordStudy, addHistory, updateHistory, seedSamples,
     uploadCardImage, deleteImageIfUnused,
     getSession, signUp, signIn, resetPassword, signOut, onAuthChange, setPersistPreference,
-    getProfile, updateProfile, uploadAvatar, changePassword, deleteAccount,
+    getProfile, updateProfile, updateAppearance, uploadAvatar, changePassword, deleteAccount,
     exportJSON, uid, now, errMsg, onError: null
   };
 })();
