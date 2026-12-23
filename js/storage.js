@@ -32,6 +32,9 @@ const Store = (() => {
     if (user?.isGuest) user = null;
     data = { decks: [], cards: [], history: [] };
     try { sessionStorage.removeItem(GUEST_KEY); } catch (_) {}
+    let keepImages = false;
+    try { keepImages = !!sessionStorage.getItem(GUEST_PENDING_KEY); } catch (_) {}
+    if (!keepImages && typeof CardImages !== 'undefined') CardImages.idbClear();
   }
 
   function hasGuestData() {
@@ -69,14 +72,34 @@ const Store = (() => {
       });
       const deckCards = cards.filter(c => c.deckId === d.id);
       if (deckCards.length) {
-        await createCardsBulk(created.id, deckCards.map(c => ({
-          front: c.front, back: c.back,
-          pronunciation: c.pronunciation || '', partOfSpeech: c.partOfSpeech || '',
-          example: c.example || '', exampleTranslation: c.exampleTranslation || '',
-          notes: c.notes || ''
-        })));
+        for (const c of deckCards) {
+          const neu = await createCard(created.id, {
+            front: c.front, back: c.back,
+            pronunciation: c.pronunciation || '', partOfSpeech: c.partOfSpeech || '',
+            example: c.example || '', exampleTranslation: c.exampleTranslation || '',
+            notes: c.notes || '',
+            term: c.term, reading: c.reading, meaningVi: c.meaningVi, termEn: c.termEn, pos: c.pos,
+            exampleVi: c.exampleVi, note: c.note,
+            exampleReading: c.exampleReading || '',
+            exampleSource: c.exampleSource || '',
+            exampleSourceId: c.exampleSourceId || '',
+            exampleSourceUrl: c.exampleSourceUrl || '',
+            exampleLicense: c.exampleLicense || '',
+            exampleOwner: c.exampleOwner || '',
+            exampleTranslationAi: !!c.exampleTranslationAi
+          });
+          if (typeof CardImages !== 'undefined') {
+            try {
+              const rec = await CardImages.guestRecord(c.id);
+              if (rec?.blob) await CardImages.saveForCard(neu, rec);
+            } catch (_) {}
+          }
+        }
       }
       migrated++;
+    }
+    if (typeof CardImages !== 'undefined') {
+      try { await CardImages.idbClear(); } catch (_) {}
     }
     return { migrated };
   }
@@ -179,6 +202,15 @@ const Store = (() => {
       pos: r.pos || r.part_of_speech || '',
       exampleVi: r.example_vi || r.example_translation || '',
       note: r.note || r.notes || '',
+      imagePath: r.image_path || r.imagePath || '',
+      imageLocal: !!(r.imageLocal),
+      exampleReading: r.example_reading || r.exampleReading || '',
+      exampleSource: r.example_source || r.exampleSource || '',
+      exampleSourceId: r.example_source_id || r.exampleSourceId || '',
+      exampleSourceUrl: r.example_source_url || r.exampleSourceUrl || '',
+      exampleLicense: r.example_license || r.exampleLicense || '',
+      exampleOwner: r.example_owner || r.exampleOwner || '',
+      exampleTranslationAi: !!(r.example_translation_ai || r.exampleTranslationAi),
       isMastered: !!(prog && prog.is_mastered),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
@@ -196,33 +228,39 @@ const Store = (() => {
     studiedAt: r.studied_at
   });
 
+  // PostgREST puts filters in the URL. Hundreds of UUIDs overflow the gateway
+  // ("Request headers too large") and the API answers 500.
+  const PAGE = 500;
+  async function selectAll(build) {
+    const rows = [];
+    for (let from = 0; ; from += PAGE) {
+      const { data: chunk, error } = await build().range(from, from + PAGE - 1);
+      if (error) throw error;
+      const list = chunk || [];
+      rows.push(...list);
+      if (list.length < PAGE) break;
+    }
+    return rows;
+  }
+
   async function load() {
     if (isGuest()) return data;
     if (!sb) initClient();
     const uid_ = user.id;
 
-    const { data: decksRaw, error: de } = await sb.from('decks').select('*').order('created_at', { ascending: false });
-    if (de) throw de;
+    const decksRaw = await selectAll(() => sb.from('decks').select('*').order('created_at', { ascending: false }).order('id'));
 
-    const deckIds = (decksRaw || []).map(d => d.id);
+    const deckIds = decksRaw.map(d => d.id);
     let cardsRaw = [];
     if (deckIds.length) {
-      const { data: c, error: ce } = await sb.from('cards').select('*').in('deck_id', deckIds);
-      if (ce) throw ce;
-      cardsRaw = c || [];
+      cardsRaw = await selectAll(() => sb.from('cards').select('*').in('deck_id', deckIds).order('id'));
     }
 
-    const cardIds = cardsRaw.map(c => c.id);
-    let progRaw = [];
-    if (cardIds.length) {
-      const { data: p, error: pe } = await sb.from('card_progress').select('*').eq('user_id', uid_).in('card_id', cardIds);
-      if (pe) throw pe;
-      progRaw = p || [];
-    }
+    // Own progress only (RLS). Do not filter by every card id — that URL grows with the deck.
+    const progRaw = await selectAll(() => sb.from('card_progress').select('*').eq('user_id', uid_).order('card_id'));
     const progByCard = Object.fromEntries(progRaw.map(p => [p.card_id, p]));
 
-    const { data: histRaw, error: he } = await sb.from('learning_history').select('*').eq('user_id', uid_).order('studied_at', { ascending: false });
-    if (he) throw he;
+    const histRaw = await selectAll(() => sb.from('learning_history').select('*').eq('user_id', uid_).order('studied_at', { ascending: false }).order('id'));
 
     const decks = (decksRaw || []).map(d => mapDeck(d, d.owner_id === uid_));
     const cards = cardsRaw.map(c => mapCard(c, progByCard[c.id]));
@@ -323,7 +361,12 @@ const Store = (() => {
   }
 
   async function removeDeck(id) {
+    const gone = data.cards.filter(c => c.deckId === id);
+    const paths = [...new Set(gone.map(c => c.imagePath).filter(Boolean))];
     if (isGuest()) {
+      if (typeof CardImages !== 'undefined') {
+        for (const c of gone) { try { await CardImages.idbDel(c.id); } catch (_) {} }
+      }
       data.decks = data.decks.filter(d => d.id !== id);
       data.cards = data.cards.filter(c => c.deckId !== id);
       data.history = data.history.filter(h => h.deckId !== id);
@@ -334,6 +377,7 @@ const Store = (() => {
     data.decks = data.decks.filter(d => d.id !== id);
     data.cards = data.cards.filter(c => c.deckId !== id);
     data.history = data.history.filter(h => h.deckId !== id);
+    for (const p of paths) { try { await deleteImageIfUnused(p); } catch (_) {} }
   }
 
   function cardRow(deckId, fields) {
@@ -347,7 +391,7 @@ const Store = (() => {
     const note = String(fields.note || fields.notes || '').trim();
     let back = String(fields.back || '').trim();
     if (meaningVi || termEn) back = meaningVi && termEn ? `${meaningVi} (${termEn})` : (meaningVi || termEn);
-    return {
+    const out = {
       deck_id: deckId,
       front: term || fields.front,
       back: back || fields.back,
@@ -362,8 +406,17 @@ const Store = (() => {
       term_en: termEn || splitBack(back).termEn,
       pos,
       example_vi: exampleVi,
-      note
+      note,
+      example_reading: String(fields.exampleReading || '').trim(),
+      example_source: String(fields.exampleSource || '').trim(),
+      example_source_id: String(fields.exampleSourceId || '').trim(),
+      example_source_url: String(fields.exampleSourceUrl || '').trim(),
+      example_license: String(fields.exampleLicense || '').trim(),
+      example_owner: String(fields.exampleOwner || '').trim(),
+      example_translation_ai: !!fields.exampleTranslationAi
     };
+    if (fields.imagePath != null) out.image_path = String(fields.imagePath || '');
+    return out;
   }
 
   function classicOnly(row) {
@@ -375,13 +428,13 @@ const Store = (() => {
     if (updated_at) out.updated_at = updated_at;
     return out;
   }
-  const missingCol = e => /column|schema cache|meaning_vi|term_en|example_vi/i.test(String(e?.message || e || ''));
+  const missingCol = e => /column|schema cache|meaning_vi|term_en|example_vi|image_path|example_source|example_reading|example_translation_ai/i.test(String(e?.message || e || ''));
 
   async function createCard(deckId, fields) {
     if (isGuest()) {
       const t = now();
       const row = cardRow(deckId, fields);
-      const card = mapCard({ ...row, id: uid(), deck_id: deckId, created_at: t, updated_at: t }, null);
+      const card = mapCard({ ...row, id: uid(), deck_id: deckId, created_at: t, updated_at: t, imageLocal: !!fields.imageLocal }, null);
       data.cards.push(card);
       return card;
     }
@@ -399,6 +452,14 @@ const Store = (() => {
   // Bulk insert in chunks (Supabase-friendly). fieldsList: [{front,back,...}]
   async function createCardsBulk(deckId, fieldsList) {
     if (!fieldsList.length) return [];
+    if (typeof BulkImport !== 'undefined') {
+      const gate = BulkImport.check(fieldsList.length);
+      if (!gate.ok) {
+        throw new Error(typeof I18n !== 'undefined'
+          ? I18n.t('importOverLimit', { count: gate.count, n: gate.limit })
+          : `Import up to ${gate.limit} words at a time.`);
+      }
+    }
     if (isGuest()) {
       const created = [];
       for (const f of fieldsList) created.push(await createCard(deckId, f));
@@ -427,9 +488,14 @@ const Store = (() => {
       const card = data.cards.find(c => c.id === id);
       if (!card) throw new Error('Card not found');
       const row = cardRow(card.deckId, fields);
+      const keepLocal = card.imageLocal;
+      const keepPath = card.imagePath;
       Object.assign(card, mapCard({ ...row, id: card.id, deck_id: card.deckId, created_at: card.createdAt, updated_at: now() }, {
         is_mastered: card.isMastered, last_studied_at: card.lastStudiedAt
-      }));
+      }), {
+        imageLocal: fields.imageLocal != null ? !!fields.imageLocal : keepLocal,
+        imagePath: fields.imagePath != null ? String(fields.imagePath || '') : keepPath
+      });
       return card;
     }
     const row = cardRow(null, fields);
@@ -448,8 +514,17 @@ const Store = (() => {
       pos: row.pos,
       example_vi: row.example_vi,
       note: row.note,
+      image_path: fields.imagePath != null ? String(fields.imagePath || '') : undefined,
+      example_reading: row.example_reading,
+      example_source: row.example_source,
+      example_source_id: row.example_source_id,
+      example_source_url: row.example_source_url,
+      example_license: row.example_license,
+      example_owner: row.example_owner,
+      example_translation_ai: !!row.example_translation_ai,
       updated_at: now()
     };
+    Object.keys(patch).forEach(k => { if (patch[k] === undefined) delete patch[k]; });
     let res = await sb.from('cards').update(patch).eq('id', id).select().single();
     if (res.error && missingCol(res.error)) {
       res = await sb.from('cards').update(classicOnly(patch)).eq('id', id).select().single();
@@ -461,13 +536,40 @@ const Store = (() => {
   }
 
   async function removeCard(id) {
+    const card = data.cards.find(c => c.id === id);
+    const path = card?.imagePath || '';
     if (isGuest()) {
+      if (typeof CardImages !== 'undefined') { try { await CardImages.idbDel(id); } catch (_) {} }
       data.cards = data.cards.filter(c => c.id !== id);
       return;
     }
     const { error } = await sb.from('cards').delete().eq('id', id);
     if (error) throw error;
     data.cards = data.cards.filter(c => c.id !== id);
+    if (path) { try { await deleteImageIfUnused(path); } catch (_) {} }
+  }
+
+  async function uploadCardImage(path, blob, mime) {
+    if (isGuest()) guestBlocked();
+    if (!sb) initClient();
+    const { error } = await sb.storage.from('card-images').upload(path, blob, {
+      upsert: true,
+      contentType: mime || blob.type || 'image/webp',
+      cacheControl: '31536000'
+    });
+    if (error) throw error;
+    return path;
+  }
+
+  async function deleteImageIfUnused(path) {
+    if (!path || isGuest()) return;
+    if (!sb) initClient();
+    const still = data.cards.some(c => c.imagePath === path);
+    if (still) return;
+    const { count, error } = await sb.from('cards').select('id', { count: 'exact', head: true }).eq('image_path', path);
+    if (error) return;
+    if ((count || 0) > 0) return;
+    await sb.storage.from('card-images').remove([path]);
   }
 
   async function upsertProgress(cardId, { isMastered, lastStudiedAt }) {
@@ -798,6 +900,7 @@ const Store = (() => {
     isGuest, enterGuest, exitGuest, hasGuestData, snapshotGuestForMigrate, migratePendingGuestData,
     createDeck, updateDeck, removeDeck, createCard, createCardsBulk, updateCard, removeCard,
     upsertProgress, addHistory, updateHistory, seedSamples,
+    uploadCardImage, deleteImageIfUnused,
     getSession, signUp, signIn, resetPassword, signOut, onAuthChange, setPersistPreference,
     getProfile, updateProfile, uploadAvatar, changePassword, deleteAccount,
     exportJSON, uid, now, errMsg, onError: null

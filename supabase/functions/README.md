@@ -1,33 +1,49 @@
-# Edge Functions (autofill)
+# Edge Functions
 
 ## Why
-Browser calls to `https://jisho.org/api/...` fail with **CORS** (no `Access-Control-Allow-Origin`).  
-Japanese autofill must go through `jisho-proxy`.  
-Vietnamese meaning / English term go through `card-ai-fill` (OpenAI key stays in Supabase secrets).
+Browser calls to `https://jisho.org/api/...` fail with **CORS**.  
+Japanese autofill goes through `jisho-proxy`.  
+Vietnamese meaning / English term go through `card-ai-fill`.  
+Japanese example sentences go through `example-search` (JMdict, then Tatoeba) and `example-ai` (Gemini).
 
 ## Deploy
 
 ```bash
-cd my-vocabulary
+cd my-vocabulary/my-vocabulary
 npx supabase login
 npx supabase link --project-ref tivtyjnxzbzrqqvhnnjo
-npx supabase functions deploy jisho-proxy --project-ref tivtyjnxzbzrqqvhnnjo
-npx supabase functions deploy card-ai-fill --project-ref tivtyjnxzbzrqqvhnnjo
+npx supabase functions deploy jisho-proxy --project-ref tivtyjnxzbzrqqvhnnjo --yes
+npx supabase functions deploy card-ai-fill --project-ref tivtyjnxzbzrqqvhnnjo --yes
+npx supabase functions deploy pixabay-search --project-ref tivtyjnxzbzrqqvhnnjo --yes
+npx supabase functions deploy pixabay-image --project-ref tivtyjnxzbzrqqvhnnjo --yes
+npx supabase functions deploy tatoeba-search --project-ref tivtyjnxzbzrqqvhnnjo --yes
+npx supabase functions deploy example-search --project-ref tivtyjnxzbzrqqvhnnjo --yes
+npx supabase functions deploy example-ai --project-ref tivtyjnxzbzrqqvhnnjo --yes
 ```
 
-Optional AI (for nghĩa tiếng Việt):
+Pixabay key:
 
 ```bash
-npx supabase secrets set OPENAI_API_KEY=sk-... --project-ref tivtyjnxzbzrqqvhnnjo
+npx supabase secrets set PIXABAY_API_KEY=your-key --project-ref tivtyjnxzbzrqqvhnnjo
 ```
 
-Without `OPENAI_API_KEY`, `card-ai-fill` still returns `term_en` from Jisho English glosses; `meaning_vi` stays empty.
+Gemini key (free tier, for AI examples only):
+
+```bash
+npx supabase secrets set GEMINI_API_KEY=your-key --project-ref tivtyjnxzbzrqqvhnnjo
+```
+
+Also run:
+
+- `supabase/card-media-migration.sql`
+- `supabase/jmdict-examples-migration.sql`
+- `node scripts/import-jmdict-examples.mjs` with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`
+
+Re-import JMdict at least once a month.
 
 ## Test
 
 ```bash
-curl "https://tivtyjnxzbzrqqvhnnjo.supabase.co/functions/v1/jisho-proxy?q=%E5%AE%B6%E6%97%8F" \
+curl "https://tivtyjnxzbzrqqvhnnjo.supabase.co/functions/v1/example-search?q=%E7%8C%AB&lang=ja&reading=%E3%81%AD%E3%81%93" \
   -H "apikey: YOUR_ANON_KEY" -H "Authorization: Bearer YOUR_ANON_KEY"
 ```
-
-Expect JSON with `"found": true, "reading": "かぞく"`.

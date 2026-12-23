@@ -6,3 +6,18 @@ verify_jwt = false
 
 [functions.card-ai-fill]
 verify_jwt = false
+
+[functions.pixabay-search]
+verify_jwt = false
+
+[functions.pixabay-image]
+verify_jwt = false
+
+[functions.tatoeba-search]
+verify_jwt = false
+
+[functions.example-search]
+verify_jwt = false
+
+[functions.example-ai]
+verify_jwt = false

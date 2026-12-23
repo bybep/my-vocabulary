@@ -15,3 +15,9 @@ supabase/.temp/
 
 # Archives
 *.zip
+
+# Cloudflare Wrangler local cache
+.wrangler/
+
+# Local JMdict download cache
+scripts/.cache/

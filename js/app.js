@@ -86,9 +86,46 @@ function cardView(c) {
     pos: !pos || /^word$/i.test(pos) ? '' : pos,
     example: c.example || '',
     exampleVi: c.exampleVi || c.exampleTranslation || '',
+    exampleReading: c.exampleReading || '',
+    exampleSource: c.exampleSource || '',
+    exampleSourceId: c.exampleSourceId || '',
+    exampleSourceUrl: c.exampleSourceUrl || '',
+    exampleLicense: c.exampleLicense || '',
+    exampleOwner: c.exampleOwner || '',
+    exampleTranslationAi: !!c.exampleTranslationAi,
+    imagePath: c.imagePath || '',
+    imageLocal: !!c.imageLocal,
     note: c.note || c.notes || '',
     isMastered: !!c.isMastered
   };
+}
+function exampleCreditHtml(v) {
+  const source = String(v?.exampleSource || '');
+  if (!source && !v?.exampleOwner && !v?.exampleTranslationAi) return '';
+  const ai = I18n.t('exampleAiLabel');
+  let text = '';
+  let href = v?.exampleSourceUrl || '';
+  if (source === 'ai') text = ai;
+  else if (source === 'jmdict') {
+    text = I18n.t('jmdictCredit');
+    href = href || 'https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project';
+    if (v.exampleSourceId) text += ` · Tatoeba #${v.exampleSourceId}`;
+  } else {
+    text = I18n.t('tatoebaBy', { owner: v.exampleOwner || 'Tatoeba', license: v.exampleLicense || 'CC BY 2.0 FR' });
+    href = href || 'https://tatoeba.org';
+  }
+  if (v?.exampleTranslationAi && source !== 'ai') text += ` · ${ai}`;
+  if (!href) return `<span class="ex-credit">${esc(text)}</span>`;
+  return `<a class="ex-credit" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
+}
+function dictLookupHtml(term, lang) {
+  const word = String(term || '').trim();
+  if (!word || !String(lang || '').toLowerCase().startsWith('ja')) return '';
+  const q = encodeURIComponent(word);
+  return `<p class="dict-links"><a href="https://www.weblio.jp/content/${q}" target="_blank" rel="noopener noreferrer">Weblio</a> · <a href="https://dictionary.goo.ne.jp/word/${q}/" target="_blank" rel="noopener noreferrer">goo辞書</a></p>`;
+}
+function cardHasImage(c) {
+  return !!(c && (c.imagePath || c.imageLocal));
 }
 function packCardFields(v) {
   const term = String(v.term || v.front || '').trim();
@@ -114,7 +151,15 @@ function packCardFields(v) {
     termEn,
     pos,
     exampleVi,
-    note
+    note,
+    exampleReading: String(v.exampleReading || '').trim(),
+    exampleSource: String(v.exampleSource || '').trim(),
+    exampleSourceId: String(v.exampleSourceId || '').trim(),
+    exampleSourceUrl: String(v.exampleSourceUrl || '').trim(),
+    exampleLicense: String(v.exampleLicense || '').trim(),
+    exampleOwner: String(v.exampleOwner || '').trim(),
+    exampleTranslationAi: !!v.exampleTranslationAi,
+    imagePath: v.imagePath != null ? String(v.imagePath || '') : undefined
   };
 }
 function posLabel(raw) {
@@ -658,7 +703,15 @@ function deckDetail(id) {
           <small>${esc(cardView(c).reading)}</small>
           ${open ? `<div class="row-extra">${cardView(c).example ? `<p>${esc(cardView(c).example)}${cardView(c).exampleVi ? `<br><small>${esc(cardView(c).exampleVi)}</small>` : ''}</p>` : ''}${cardView(c).note ? `<p><i>${esc(cardView(c).note)}</i></p>` : ''}</div>` : ''}
         </td>
-        <td class="meaning-col"><div>${esc(cardView(c).meaningVi)}</div>${cardView(c).termEn ? `<small class="term-en-inline">${esc(cardView(c).termEn)}</small>` : ''}</td>
+        <td class="meaning-col">
+          <div class="meaning-with-img">
+            ${deck.isOwner && !cardHasImage(c)
+              ? `<button type="button" class="add-img-slot" data-add-image="${c.id}">${esc(I18n.t('addImageSlot'))}</button>`
+              : (cardHasImage(c) ? `<button type="button" class="card-thumb-btn" data-add-image="${c.id}" aria-label="${esc(I18n.t('pickImage'))}"><img class="card-thumb" alt="" data-card-image="${c.id}" data-image-path="${esc(c.imagePath || '')}" hidden></button>` : '')}
+            <div>${esc(cardView(c).meaningVi)}</div>
+          </div>
+          ${cardView(c).termEn ? `<small class="term-en-inline">${esc(cardView(c).termEn)}</small>` : ''}
+        </td>
         <td class="pos-col">${posBadge(cardView(c).pos)}</td>
         <td class="master-col" data-label="${esc(I18n.t('mastered'))}"><input type="checkbox" data-act="toggle" data-id="${c.id}"${c.isMastered ? ' checked' : ''} aria-label="${I18n.t('mastered')}"></td>
         ${deck.isOwner ? `<td class="acts-col">
@@ -759,6 +812,27 @@ function deckDetail(id) {
       const card = cardById(btn.dataset.speakId);
       if (card) speakText(card.front, deck);
     });
+    V().querySelectorAll('[data-add-image]').forEach(btn => btn.onclick = async e => {
+      e.stopPropagation();
+      const card = cardById(btn.dataset.addImage);
+      if (!card) return;
+      const currentUrl = cardHasImage(card) ? await CardImages.resolveUrl(card) : '';
+      const pick = await ImagePicker.open({
+        term: cardView(card).term,
+        lang: deckLangCode(deck),
+        currentUrl,
+        allowSkip: true
+      });
+      if (!pick || pick.action === 'skip') return;
+      try {
+        if (pick.action === 'clear') await withBusy(() => CardImages.saveForCard(card, null));
+        else if (pick.action === 'set' && pick.packed) await withBusy(() => CardImages.saveForCard(card, pick.packed));
+        else return;
+        D = Store.get();
+        render();
+      } catch (ex) { UI.toast(Store.errMsg(ex), 'err'); }
+    });
+    CardImages.hydrate(V());
     const applyBulk = async (fn) => {
       const ids = [...selected];
       try {
@@ -913,8 +987,10 @@ function study(id, pool) {
             <h2 class="meaning-vi">${esc(v.meaningVi || v.term)}</h2>
             ${v.termEn ? `<p class="term-en">${esc(v.termEn)}</p>` : ''}
             ${v.pos ? `<p>${posBadge(v.pos)}</p>` : ''}
-            ${v.example ? `<p class="ex">${esc(v.example)}${v.exampleVi ? `<br><small>${esc(v.exampleVi)}</small>` : ''}</p>` : ''}
+            ${cardHasImage(cards[i]) ? `<img class="face-img" alt="" data-card-image="${cards[i].id}" data-image-path="${esc(cards[i].imagePath || '')}" hidden>` : ''}
+            ${v.example ? `<p class="ex">${esc(v.example)}${v.exampleReading ? `<br><small>${esc(v.exampleReading)}</small>` : ''}${v.exampleVi ? `<br><small>${esc(v.exampleVi)}</small>` : ''}${exampleCreditHtml(v)}</p>` : ''}
             ${v.note ? `<p class="note"><i>${esc(v.note)}</i></p>` : ''}
+            ${dictLookupHtml(v.term, lang)}
             <span class="master-pill ${v.isMastered ? 'yes' : 'no'}">${v.isMastered ? I18n.t('mastered') : I18n.t('notMastered')}</span>
           </div>
         </div>
@@ -946,6 +1022,7 @@ function study(id, pool) {
       showCardAt(0, 0, true);
     };
     $('#undoBtn').onclick = () => undoLast();
+    CardImages.hydrate(V());
 
     swipe.addEventListener('pointerdown', onPtrDown);
     swipe.addEventListener('pointermove', onPtrMove);
@@ -1644,7 +1721,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     } catch (_) {}
   }
   const posInit = normalizePosValue(initial.pos);
-  const hasDetails = !!(initial.example || initial.exampleVi || initial.note);
+  const hasDetails = !!(initial.example || initial.exampleVi || initial.exampleReading || initial.note);
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || '');
   const modKey = mac ? '⌘' : 'Ctrl';
   const deckTitle = deck.title || '';
@@ -1671,6 +1748,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
             </div>
           </div>
           <p class="warn-inline" id="termChangedHint" hidden>${esc(I18n.t('termChangedHint'))}</p>
+          <div id="dictLinks">${dictLookupHtml(initial.term, lang)}</div>
 
           <label class="reading-field" data-field="reading">${esc(readingLabelFor(lang))}
             ${suggestBadge()}
@@ -1679,6 +1757,15 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
               ${canSpeak ? `<button type="button" class="icon-btn speak speak-strong" id="speakReading" title="${esc(I18n.t('speakTry'))}" aria-label="${esc(I18n.t('speakTry'))}">🔊</button>` : ''}
             </div>
           </label>
+
+          <div class="card-image-field" data-field="image">
+            <div class="row">
+              <span class="muted">${esc(I18n.t('cardImageOptional'))}</span>
+              <button type="button" class="btn outline sm" id="pickCardImage">${esc(I18n.t('pickImage'))}</button>
+              <button type="button" class="btn ghost sm" id="clearCardImage" hidden>${esc(I18n.t('imageRemove'))}</button>
+            </div>
+            <img class="card-image-preview" id="cardImagePreview" alt="" hidden>
+          </div>
 
           <label data-field="meaningVi">${esc(I18n.t('fieldMeaningVi'))} *
             ${suggestBadge()}
@@ -1714,14 +1801,29 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
             ${esc(I18n.t('moreDetails'))} <span class="chev">${hasDetails ? '▴' : '▾'}</span>
           </button>
           <div class="details-panel" id="detailsPanel" ${hasDetails ? '' : 'hidden'}>
+            <div class="row" style="margin-top:8px">
+              <button type="button" class="btn outline sm" id="suggestExample">${esc(I18n.t('suggestExample'))}</button>
+            </div>
             <label data-field="example">${esc(I18n.t('example'))}
               ${suggestBadge()}
               <textarea name="example" rows="2" lang="${htmlLang}" placeholder="${esc(I18n.t('examplePh'))}">${esc(initial.example)}</textarea>
+            </label>
+            <label data-field="exampleReading">${esc(I18n.t('exampleReading'))}
+              <input name="exampleReading" lang="${htmlLang}" autocomplete="off" value="${esc(initial.exampleReading || '')}">
             </label>
             <label data-field="exampleVi">${esc(I18n.t('fieldExampleVi'))}
               ${suggestBadge()}
               <textarea name="exampleVi" rows="2" lang="vi" placeholder="${esc(I18n.t('exampleViPh'))}">${esc(initial.exampleVi)}</textarea>
             </label>
+            <p class="ex-credit-form muted" id="exampleCredit" ${initial.exampleSource ? '' : 'hidden'}></p>
+            <input type="hidden" name="exampleSource" value="${esc(initial.exampleSource || '')}">
+            <input type="hidden" name="exampleSourceId" value="${esc(initial.exampleSourceId || '')}">
+            <input type="hidden" name="exampleSourceUrl" value="${esc(initial.exampleSourceUrl || '')}">
+            <input type="hidden" name="exampleLicense" value="${esc(initial.exampleLicense || '')}">
+            <input type="hidden" name="exampleOwner" value="${esc(initial.exampleOwner || '')}">
+            <input type="hidden" name="exampleTranslationAi" value="${initial.exampleTranslationAi ? '1' : ''}">
+            <input type="hidden" name="exampleSourceText" value="${esc(initial.example || '')}">
+            <input type="hidden" name="exampleViSourceText" value="${esc(initial.exampleVi || '')}">
             <label data-field="note">${esc(I18n.t('notes'))}
               <textarea name="note" rows="2">${esc(initial.note)}</textarea>
             </label>
@@ -1749,6 +1851,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
               <strong id="pvMeaning" lang="vi">—</strong>
               <span id="pvTermEn" class="term-en"></span>
               <span id="pvPos"></span>
+              <img id="pvImage" class="face-img" alt="" hidden>
               <p id="pvExample" class="ex muted"></p>
             </div>
           </div>
@@ -1774,6 +1877,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
   const posCustom = form.querySelector('[name="posCustom"]');
   const exampleIn = form.querySelector('[name="example"]');
   const exampleViIn = form.querySelector('[name="exampleVi"]');
+  const exampleReadingIn = form.querySelector('[name="exampleReading"]');
   const noteIn = form.querySelector('[name="note"]');
   const saveBtn = o.querySelector('#cardSave');
   const saveAddBtn = o.querySelector('#cardSaveAdd');
@@ -1791,6 +1895,10 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
   let closing = false;
   let baseline = '';
   let previewFace = 'front';
+  let pendingPacked = null;
+  let pendingImageAction = ''; // '' | 'set' | 'clear'
+  let pendingImageKey = existing && cardHasImage(existing) ? 'keep' : '';
+  let pendingPreviewUrl = '';
 
   const FIELD_CTRL = {
     meaningVi: () => meaningIn,
@@ -1798,7 +1906,8 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     termEn: () => termEnIn,
     pos: () => posSelect,
     example: () => exampleIn,
-    exampleVi: () => exampleViIn
+    exampleVi: () => exampleViIn,
+    exampleReading: () => exampleReadingIn
   };
 
   const fieldsOrder = () => [...form.querySelectorAll('input:not([type=hidden]), textarea, select')]
@@ -1816,6 +1925,13 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
       pos,
       example: String(exampleIn.value || ''),
       exampleVi: String(exampleViIn.value || ''),
+      exampleReading: String(exampleReadingIn?.value || ''),
+      exampleSource: String(form.querySelector('[name="exampleSource"]')?.value || ''),
+      exampleSourceId: String(form.querySelector('[name="exampleSourceId"]')?.value || ''),
+      exampleSourceUrl: String(form.querySelector('[name="exampleSourceUrl"]')?.value || ''),
+      exampleLicense: String(form.querySelector('[name="exampleLicense"]')?.value || ''),
+      exampleOwner: String(form.querySelector('[name="exampleOwner"]')?.value || ''),
+      exampleTranslationAi: form.querySelector('[name="exampleTranslationAi"]')?.value === '1',
       note: String(noteIn.value || '')
     };
   }
@@ -1823,7 +1939,9 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     return JSON.stringify({
       term: v.term.trim(), meaningVi: v.meaningVi.trim(), reading: v.reading.trim(),
       termEn: v.termEn.trim(), pos: v.pos.trim(), example: v.example.trim(),
-      exampleVi: v.exampleVi.trim(), note: v.note.trim()
+      exampleVi: v.exampleVi.trim(), exampleReading: (v.exampleReading || '').trim(),
+      exampleSource: v.exampleSource || '', note: v.note.trim(),
+      image: pendingImageKey
     });
   }
   baseline = snapshot(readVals());
@@ -1929,9 +2047,12 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     o.querySelector('#pvPos').innerHTML = v.pos ? posBadge(v.pos) : '';
     const ex = o.querySelector('#pvExample');
     if (v.example.trim()) {
-      ex.innerHTML = `${esc(v.example.trim())}${v.exampleVi.trim() ? `<br><small>${esc(v.exampleVi.trim())}</small>` : ''}`;
+      ex.innerHTML = `${esc(v.example.trim())}${v.exampleReading.trim() ? `<br><small>${esc(v.exampleReading.trim())}</small>` : ''}${v.exampleVi.trim() ? `<br><small>${esc(v.exampleVi.trim())}</small>` : ''}${exampleCreditHtml(v)}`;
       ex.hidden = false;
     } else { ex.textContent = ''; ex.hidden = true; }
+    const pvImg = o.querySelector('#pvImage');
+    if (pendingPreviewUrl) { pvImg.src = pendingPreviewUrl; pvImg.hidden = false; }
+    else { pvImg.removeAttribute('src'); pvImg.hidden = true; }
     o.querySelectorAll('.mini-face').forEach(f => f.classList.toggle('on', f.classList.contains(previewFace)));
   }
 
@@ -1971,6 +2092,18 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     if (termEnIn) setCtrlValue(termEnIn, '');
     setCtrlValue(exampleIn, '');
     setCtrlValue(exampleViIn, '');
+    if (exampleReadingIn) setCtrlValue(exampleReadingIn, '');
+    ['exampleSource', 'exampleSourceId', 'exampleSourceUrl', 'exampleLicense', 'exampleOwner', 'exampleSourceText', 'exampleTranslationAi', 'exampleViSourceText']
+      .forEach(n => { const el = form.querySelector(`[name="${n}"]`); if (el) el.value = ''; });
+    const links = o.querySelector('#dictLinks');
+    if (links) links.innerHTML = '';
+    const cred = o.querySelector('#exampleCredit');
+    if (cred) { cred.hidden = true; cred.textContent = ''; }
+    pendingPacked = null;
+    pendingImageAction = '';
+    pendingImageKey = '';
+    pendingPreviewUrl = '';
+    syncImagePreview();
     setCtrlValue(noteIn, '');
     setCtrlValue(posSelect, keptPos.select);
     setCtrlValue(posCustom, keptPos.custom);
@@ -2018,6 +2151,10 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
       if (editing) {
         await Store.updateCard(cardId, packed);
         D = Store.get();
+        const saved = cardById(cardId);
+        if (pendingImageAction === 'set' && pendingPacked) await CardImages.saveForCard(saved, pendingPacked);
+        else if (pendingImageAction === 'clear') await CardImages.saveForCard(saved, null);
+        D = Store.get();
         clearDraft();
         UI.toast(I18n.t('cardUpdated'));
         closing = true;
@@ -2025,7 +2162,8 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
         o.close();
         route();
       } else {
-        await Store.createCard(deckId, packed);
+        const created = await Store.createCard(deckId, packed);
+        if (pendingImageAction === 'set' && pendingPacked) await CardImages.saveForCard(created, pendingPacked);
         D = Store.get();
         clearDraft();
         UI.toast(I18n.t('cardAddedNamed', { term: packed.term }));
@@ -2186,7 +2324,11 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
       autoFilled.delete(key);
       refreshSuggestUi();
     }
+    if (t === exampleIn) clearExampleCreditIfEdited();
+    if (t === exampleViIn) clearExampleTranslationAiIfEdited();
     if (t === termIn) {
+      const links = o.querySelector('#dictLinks');
+      if (links) links.innerHTML = dictLookupHtml(termIn.value, lang);
       const cur = termIn.value.trim();
       if (!cur) {
         clearSuggestionFields();
@@ -2254,6 +2396,110 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     };
   });
 
+  function syncImagePreview() {
+    const img = o.querySelector('#cardImagePreview');
+    const clearBtn = o.querySelector('#clearCardImage');
+    if (pendingPreviewUrl) {
+      img.src = pendingPreviewUrl;
+      img.hidden = false;
+      clearBtn.hidden = false;
+    } else {
+      img.removeAttribute('src');
+      img.hidden = true;
+      clearBtn.hidden = true;
+    }
+    updatePreview();
+  }
+
+  function clearExampleCreditIfEdited() {
+    const srcText = form.querySelector('[name="exampleSourceText"]')?.value || '';
+    if (!srcText) return;
+    if (String(exampleIn.value || '').trim() === srcText.trim()) return;
+    ['exampleSource', 'exampleSourceId', 'exampleSourceUrl', 'exampleLicense', 'exampleOwner', 'exampleSourceText', 'exampleTranslationAi', 'exampleViSourceText']
+      .forEach(n => { const el = form.querySelector(`[name="${n}"]`); if (el) el.value = ''; });
+    const cred = o.querySelector('#exampleCredit');
+    if (cred) { cred.hidden = true; cred.textContent = ''; }
+  }
+
+  function clearExampleTranslationAiIfEdited() {
+    const srcText = form.querySelector('[name="exampleViSourceText"]')?.value || '';
+    if (String(exampleViIn.value || '').trim() === srcText.trim()) return;
+    const flag = form.querySelector('[name="exampleTranslationAi"]');
+    if (flag) flag.value = '';
+    paintExampleCredit();
+  }
+
+  function paintExampleCredit() {
+    const cred = o.querySelector('#exampleCredit');
+    if (!cred) return;
+    const v = readVals();
+    if (!v.exampleSource) { cred.hidden = true; cred.innerHTML = ''; return; }
+    cred.hidden = false;
+    cred.innerHTML = exampleCreditHtml(v);
+  }
+
+  o.querySelector('#pickCardImage').onclick = async () => {
+    const pick = await ImagePicker.open({
+      term: termIn.value.trim(),
+      lang,
+      currentUrl: pendingPreviewUrl,
+      allowSkip: true
+    });
+    if (!pick || pick.action === 'skip') return;
+    if (pick.action === 'clear') {
+      pendingPacked = null;
+      pendingImageAction = 'clear';
+      pendingImageKey = 'clear';
+      pendingPreviewUrl = '';
+      syncImagePreview();
+      updateSaveState();
+      return;
+    }
+    pendingPacked = pick.packed;
+    pendingImageAction = 'set';
+    pendingImageKey = 'set:' + (pick.packed.pixabayId || 'local');
+    pendingPreviewUrl = pick.packed.previewUrl || URL.createObjectURL(pick.packed.blob);
+    syncImagePreview();
+    updateSaveState();
+  };
+  o.querySelector('#clearCardImage').onclick = () => {
+    pendingPacked = null;
+    pendingImageAction = 'clear';
+    pendingImageKey = 'clear';
+    pendingPreviewUrl = '';
+    syncImagePreview();
+    updateSaveState();
+  };
+  o.querySelector('#suggestExample').onclick = async () => {
+    o.querySelector('#detailsPanel').hidden = false;
+    const hit = await ExampleSuggest.open({
+      term: termIn.value.trim(),
+      lang,
+      reading: readingIn.value.trim(),
+      pos: posSelect.value === 'other' ? posCustom.value.trim() : posSelect.value,
+      meaningVi: meaningIn.value.trim(),
+      meaningEn: termEnIn?.value.trim() || ''
+    });
+    if (!hit) return;
+    programmatic = true;
+    setCtrlValue(exampleIn, hit.text || '');
+    if (exampleReadingIn) setCtrlValue(exampleReadingIn, hit.reading || '');
+    setCtrlValue(exampleViIn, hit.translation || '');
+    form.querySelector('[name="exampleSource"]').value = hit.source || 'tatoeba';
+    form.querySelector('[name="exampleSourceId"]').value = String(hit.tatoebaId || hit.id || '');
+    form.querySelector('[name="exampleSourceUrl"]').value = hit.url || '';
+    form.querySelector('[name="exampleLicense"]').value = hit.license || (hit.source === 'ai' ? '' : 'CC BY 2.0 FR');
+    form.querySelector('[name="exampleOwner"]').value = hit.owner || '';
+    form.querySelector('[name="exampleSourceText"]').value = hit.text || '';
+    form.querySelector('[name="exampleTranslationAi"]').value = (hit.source === 'ai' || hit.translationAi) ? '1' : '';
+    form.querySelector('[name="exampleViSourceText"]').value = hit.translation || '';
+    programmatic = false;
+    paintExampleCredit();
+    updateSaveState();
+    updatePreview();
+    persistDraft();
+  };
+
   autoBtn.onclick = e => autofill(e);
   clearSuggestBtn.onclick = () => clearSuggestionFields();
   saveBtn.onclick = () => doSave(false);
@@ -2282,6 +2528,14 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
   refreshSuggestUi();
   updateSaveState();
   updatePreview();
+  paintExampleCredit();
+  if (existing && cardHasImage(existing)) {
+    CardImages.resolveUrl(existing).then(url => {
+      if (!url || pendingImageAction) return;
+      pendingPreviewUrl = url;
+      syncImagePreview();
+    });
+  }
   setTimeout(() => termIn.focus(), 30);
 }
 
@@ -2338,6 +2592,65 @@ function parseBulkCards(text) {
 
 let importDeckId = null;
 
+function afterBulkImport(created) {
+  const n = created.length;
+  const box = UI.modal(`
+    <div class="modal-head"><h2>${esc(I18n.t('importedCreated', { n }))}</h2></div>
+    <div class="modal-body"><p class="muted">${esc(I18n.t('importedAskImages'))}</p></div>
+    <div class="modal-footer">
+      <button type="button" class="btn ghost" id="imgLater">${esc(I18n.t('imagesLater'))}</button>
+      <div class="footer-actions">
+        <button type="button" class="btn" id="imgNow">${esc(I18n.t('imagesNow'))}</button>
+      </div>
+    </div>`, { sheet: true, sticky: true });
+  box.querySelector('#imgLater').onclick = () => box.close();
+  box.querySelector('#imgNow').onclick = () => {
+    box.close();
+    runBulkImageQueue(created);
+  };
+}
+
+async function runBulkImageQueue(cards) {
+  const list = (cards || []).filter(Boolean);
+  for (let i = 0; i < list.length; i++) {
+    const card = cardById(list[i].id) || list[i];
+    const deck = deckOf(card.deckId);
+    const step = await new Promise(resolve => {
+      const o = UI.modal(`
+        <div class="modal-head"><h2>${esc(I18n.t('bulkImageProgress', { i: i + 1, n: list.length }))}</h2></div>
+        <div class="modal-body">
+          <p><b>${esc(cardView(card).term)}</b></p>
+          <p class="muted">${esc(cardView(card).meaningVi)}</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn ghost" id="bulkImgExit">${esc(I18n.t('bulkImageExit'))}</button>
+          <div class="footer-actions">
+            <button type="button" class="btn outline" id="bulkImgSkip">${esc(I18n.t('imageSkip'))}</button>
+            <button type="button" class="btn" id="bulkImgPick">${esc(I18n.t('pickImage'))}</button>
+          </div>
+        </div>`, { sheet: true, sticky: true });
+      o.querySelector('#bulkImgExit').onclick = () => { o.close(); resolve('exit'); };
+      o.querySelector('#bulkImgSkip').onclick = () => { o.close(); resolve('skip'); };
+      o.querySelector('#bulkImgPick').onclick = async () => {
+        const pick = await ImagePicker.open({
+          term: cardView(card).term,
+          lang: deckLangCode(deck),
+          allowSkip: true
+        });
+        if (pick?.action === 'set' && pick.packed) {
+          try { await CardImages.saveForCard(card, pick.packed); D = Store.get(); }
+          catch (ex) { UI.toast(Store.errMsg(ex), 'err'); }
+        }
+        o.close();
+        resolve('next');
+      };
+    });
+    if (step === 'exit') break;
+  }
+  D = Store.get();
+  route();
+}
+
 const acts = {
   newDeck() { openDeckEditor(); },
   editDeck(id) { openDeckEditor(id); },
@@ -2367,30 +2680,41 @@ const acts = {
     const d = deckOf(id);
     if (!d?.isOwner) return UI.toast(I18n.t('onlyOwnerImport'), 'err');
     importDeckId = id;
-    const o = UI.modal(`<h2>${I18n.t('importTitle')}</h2>
-      <p class="muted">${I18n.t('importHint')}</p>
-      <ul class="muted" style="margin-top:0">
-        <li><code>hello|xin chào</code></li>
-        <li><code>hello[Tab]xin chào</code></li>
-        <li><code>serendipity|n|/ˌserənˈdɪpəti/|sự tình cờ may mắn</code></li>
-      </ul>
-      <label>${I18n.t('wordList')}<textarea id="bulkText" rows="12" placeholder="word|meaning&#10;another|nghĩa"></textarea></label>
-      <div class="row" style="margin-top:8px">
-        <button type="button" class="btn ghost" id="bulkFile">${I18n.t('chooseFile')}</button>
-        <span class="muted" id="bulkPreview"></span>
+    const o = UI.modal(`
+      <div class="modal-head"><h2>${I18n.t('importTitle')}</h2></div>
+      <div class="modal-body">
+        <p class="muted">${I18n.t('importHint')}</p>
+        <p class="muted">${I18n.t('importLimitHint', { n: BulkImport.LIMIT })}</p>
+        <ul class="muted" style="margin-top:0">
+          <li><code>hello|xin chào</code></li>
+          <li><code>hello[Tab]xin chào</code></li>
+          <li><code>serendipity|n|/ˌserənˈdɪpəti/|sự tình cờ may mắn</code></li>
+        </ul>
+        <label>${I18n.t('wordList')}<textarea id="bulkText" rows="10" placeholder="word|meaning&#10;another|nghĩa"></textarea></label>
+        <div class="row" style="margin-top:8px">
+          <button type="button" class="btn ghost" id="bulkFile">${I18n.t('chooseFile')}</button>
+          <span class="muted" id="bulkPreview"></span>
+        </div>
+        <p class="err" id="bulkErr"></p>
       </div>
-      <p class="err" id="bulkErr"></p>
-      <div class="row end modal-actions">
+      <div class="modal-footer">
         <button type="button" class="btn ghost" data-x>${I18n.t('cancel')}</button>
-        <button type="button" class="btn" id="bulkGo">${I18n.t('import')}</button>
-      </div>`);
+        <div class="footer-actions">
+          <button type="button" class="btn" id="bulkGo">${I18n.t('import')}</button>
+        </div>
+      </div>`, { sheet: true, wide: true, sticky: true });
     const ta = o.querySelector('#bulkText');
     const err = o.querySelector('#bulkErr');
     const preview = o.querySelector('#bulkPreview');
+    const importBtn = o.querySelector('#bulkGo');
     const refresh = () => {
       const { cards, errors } = parseBulkCards(ta.value);
+      const gate = BulkImport.check(cards.length);
       preview.textContent = cards.length ? I18n.t('cardsReady', { n: cards.length }) : '';
-      err.textContent = errors.slice(0, 3).join(' · ');
+      err.textContent = gate.ok
+        ? errors.slice(0, 3).join(' · ')
+        : I18n.t('importOverLimit', { count: gate.count, n: gate.limit });
+      importBtn.disabled = !gate.ok;
     };
     ta.oninput = refresh;
     o.querySelector('[data-x]').onclick = o.close;
@@ -2398,15 +2722,20 @@ const acts = {
     o.querySelector('#bulkGo').onclick = async () => {
       const { cards, errors } = parseBulkCards(ta.value);
       if (!cards.length) { err.textContent = errors[0] || I18n.t('noValidCards'); return; }
+      const gate = BulkImport.check(cards.length);
+      if (!gate.ok) {
+        err.textContent = I18n.t('importOverLimit', { count: gate.count, n: gate.limit });
+        return;
+      }
       if (errors.length && !await UI.confirm(I18n.t('importSkipConfirm', { n: cards.length, e: errors.length }), I18n.t('import'))) return;
       const btn = o.querySelector('#bulkGo');
       btn.disabled = true; btn.textContent = I18n.t('importing');
       try {
-        await withBusy(() => Store.createCardsBulk(id, cards));
+        const created = await withBusy(() => Store.createCardsBulk(id, cards));
         D = Store.get();
         o.close();
-        UI.toast(I18n.t('importedN', { n: cards.length }));
         route();
+        afterBulkImport(created || []);
       } catch (ex) {
         err.textContent = Store.errMsg(ex);
         btn.disabled = false; btn.textContent = I18n.t('import');
