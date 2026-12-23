@@ -301,8 +301,10 @@ const CardImages = (() => {
     const mime = packed.mime === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
     await Store.uploadCardImage(path, packed.blob, mime);
     await Store.updateCard(card.id, { ...cardToFields(card), imagePath: path });
+    const saved = Store.get().cards.find(c => c.id === card.id) || card;
+    if (!saved.imagePath) throw imageError('upload_failed');
     if (prev && prev !== path) await Store.deleteImageIfUnused(prev);
-    return Store.get().cards.find(c => c.id === card.id) || card;
+    return saved;
   }
 
   function cardToFields(card) {

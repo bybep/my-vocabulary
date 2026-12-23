@@ -542,6 +542,45 @@ const Store = (() => {
     return out;
   }
   const missingCol = e => /column|schema cache|meaning_vi|term_en|example_vi|image_path|example_source|example_reading|example_translation_ai/i.test(String(e?.message || e || ''));
+  function missingColumnName(error) {
+    const msg = String(error?.message || error || '');
+    const found = msg.match(/Could not find the '([^']+)' column/i);
+    if (found) return found[1];
+    const absent = msg.match(/column\s+(?:[\w]+\.)?([a-z0-9_]+)\s+does not exist/i);
+    return absent ? absent[1] : '';
+  }
+  function dropMissingColumn(row, col) {
+    if (Array.isArray(row)) return row.map(item => dropMissingColumn(item, col));
+    if (!row || !(col in row)) return row;
+    const next = { ...row };
+    delete next[col];
+    return next;
+  }
+  function rowHasColumn(row, col) {
+    if (Array.isArray(row)) return row.some(item => item && Object.prototype.hasOwnProperty.call(item, col));
+    return !!(row && Object.prototype.hasOwnProperty.call(row, col));
+  }
+  function classicWithImage(row) {
+    if (Array.isArray(row)) return row.map(classicWithImage);
+    const out = classicOnly(row);
+    if (row && row.image_path != null) out.image_path = row.image_path;
+    return out;
+  }
+  async function writeWithMissingColumns(row, run) {
+    let current = row;
+    for (let i = 0; i < 20; i++) {
+      const res = await run(current);
+      if (!res.error) return res;
+      const col = missingColumnName(res.error);
+      if (col && rowHasColumn(current, col)) {
+        current = dropMissingColumn(current, col);
+        continue;
+      }
+      if (missingCol(res.error)) return run(classicWithImage(current));
+      return res;
+    }
+    return { data: null, error: new Error('card_write_failed') };
+  }
 
   async function createCard(deckId, fields) {
     if (isGuest()) {
@@ -553,10 +592,7 @@ const Store = (() => {
       return card;
     }
     const full = cardRow(deckId, fields);
-    let res = await sb.from('cards').insert(full).select().single();
-    if (res.error && missingCol(res.error)) {
-      res = await sb.from('cards').insert(classicOnly(full)).select().single();
-    }
+    const res = await writeWithMissingColumns(full, row => sb.from('cards').insert(row).select().single());
     if (res.error) throw res.error;
     const card = mapCard(res.data, null);
     data.cards.push(card);
@@ -583,10 +619,7 @@ const Store = (() => {
     const created = [];
     for (let i = 0; i < fieldsList.length; i += chunkSize) {
       const chunk = fieldsList.slice(i, i + chunkSize).map(f => cardRow(deckId, f));
-      let res = await sb.from('cards').insert(chunk).select();
-      if (res.error && missingCol(res.error)) {
-        res = await sb.from('cards').insert(chunk.map(classicOnly)).select();
-      }
+      const res = await writeWithMissingColumns(chunk, rows => sb.from('cards').insert(rows).select());
       if (res.error) throw res.error;
       (res.data || []).forEach(r => {
         const card = mapCard(r, null);
@@ -640,10 +673,7 @@ const Store = (() => {
       updated_at: now()
     };
     Object.keys(patch).forEach(k => { if (patch[k] === undefined) delete patch[k]; });
-    let res = await sb.from('cards').update(patch).eq('id', id).select().single();
-    if (res.error && missingCol(res.error)) {
-      res = await sb.from('cards').update(classicOnly(patch)).eq('id', id).select().single();
-    }
+    const res = await writeWithMissingColumns(patch, row => sb.from('cards').update(row).eq('id', id).select().single());
     if (res.error) throw res.error;
     const card = data.cards.find(c => c.id === id);
     if (card) Object.assign(card, mapCard(res.data, { is_mastered: card.isMastered, last_studied_at: card.lastStudiedAt }));
