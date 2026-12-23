@@ -4,9 +4,10 @@ const Store = (() => {
   let sb = null;
   let user = null;
   let guestMode = false;
-  let data = { decks: [], cards: [], history: [] };
+  let data = { decks: [], cards: [], history: [], studyLog: [] };
   const PERSIST_KEY = 'myVocabulary.persistAuth';
   const GUEST_KEY = 'myVocabulary.guest';
+  const GUEST_DATA_KEY = 'myVocabulary.guestData';
   const GUEST_PENDING_KEY = 'myVocabulary.guestPending';
   const GUEST_ID = '00000000-0000-4000-8000-000000000001';
 
@@ -19,19 +20,54 @@ const Store = (() => {
     throw new Error(typeof I18n !== 'undefined' ? I18n.t('guestBlocked') : fallback);
   };
 
+  function readGuestData() {
+    try {
+      const raw = sessionStorage.getItem(GUEST_DATA_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.decks) || !Array.isArray(parsed.cards)) return null;
+      return {
+        decks: parsed.decks.map(deck => ({ ...deck, lastStudiedAt: null })),
+        cards: parsed.cards.map(card => ({ ...card, lastStudiedAt: null })),
+        history: [],
+        studyLog: []
+      };
+    } catch (_) { return null; }
+  }
+
+  function persistGuestData() {
+    if (!isGuest()) return;
+    try {
+      sessionStorage.setItem(GUEST_DATA_KEY, JSON.stringify({
+        decks: data.decks.map(deck => ({ ...deck, lastStudiedAt: null })),
+        cards: data.cards.map(card => ({ ...card, lastStudiedAt: null }))
+      }));
+    } catch (_) {}
+    try { localStorage.removeItem('myVocabulary.guestStreak'); } catch (_) {}
+  }
+
+  function hasPersistedGuestData() {
+    try { return !!sessionStorage.getItem(GUEST_DATA_KEY); } catch (_) { return false; }
+  }
+
   function enterGuest() {
     guestMode = true;
     user = { id: GUEST_ID, email: 'guest@local', isGuest: true };
-    data = { decks: [], cards: [], history: [] };
+    data = readGuestData() || { decks: [], cards: [], history: [], studyLog: [] };
+    data.history = [];
+    data.studyLog = [];
     try { sessionStorage.setItem(GUEST_KEY, '1'); } catch (_) {}
+    try { localStorage.removeItem('myVocabulary.guestStreak'); } catch (_) {}
     return user;
   }
 
   function exitGuest() {
     guestMode = false;
     if (user?.isGuest) user = null;
-    data = { decks: [], cards: [], history: [] };
+    data = { decks: [], cards: [], history: [], studyLog: [] };
     try { sessionStorage.removeItem(GUEST_KEY); } catch (_) {}
+    try { sessionStorage.removeItem(GUEST_DATA_KEY); } catch (_) {}
+    try { localStorage.removeItem('myVocabulary.guestStreak'); } catch (_) {}
     let keepImages = false;
     try { keepImages = !!sessionStorage.getItem(GUEST_PENDING_KEY); } catch (_) {}
     if (!keepImages && typeof CardImages !== 'undefined') CardImages.idbClear();
@@ -39,6 +75,68 @@ const Store = (() => {
 
   function hasGuestData() {
     return isGuest() && (data.decks.length > 0 || data.cards.length > 0 || data.history.length > 0);
+  }
+
+  function isKanaReading(value) {
+    const s = String(value || '').trim();
+    if (!s || !/[\u3040-\u309F\u30A0-\u30FF]/.test(s)) return false;
+    return /^[\u3040-\u309F\u30A0-\u30FFー\s()（）]+$/.test(s);
+  }
+
+  function guestJaReadingMoves() {
+    if (!isGuest()) return [];
+    const decksById = Object.fromEntries(data.decks.map(d => [d.id, d]));
+    return data.cards.filter(card => {
+      const deck = decksById[card.deckId];
+      const lang = String(deck?.languageCode || deck?.language || '').toLowerCase();
+      if (!lang.startsWith('ja')) return false;
+      const reading = String(card.reading || card.pronunciation || '').trim();
+      const pos = String(card.pos || card.partOfSpeech || '').trim();
+      return !reading && isKanaReading(pos);
+    }).map(card => ({
+      id: card.id,
+      deckId: card.deckId,
+      front: card.front,
+      fromPos: String(card.pos || card.partOfSpeech || '').trim()
+    }));
+  }
+
+  const SAMPLE_JA_ROMAJI = {
+    arigatou: 'ありがとう',
+    mizu: 'みず',
+    taberu: 'たべる',
+    ookii: 'おおきい',
+    gakkou: 'がっこう'
+  };
+
+  function fixGuestSampleJaReadings() {
+    if (!isGuest()) return 0;
+    const jaDecks = new Set(data.decks.filter(d => String(d.languageCode || d.language || '').toLowerCase().startsWith('ja')).map(d => d.id));
+    let n = 0;
+    data.cards.forEach(card => {
+      if (!jaDecks.has(card.deckId)) return;
+      const current = String(card.reading || card.pronunciation || '').trim().toLowerCase();
+      const kana = SAMPLE_JA_ROMAJI[current];
+      if (!kana) return;
+      card.reading = kana;
+      card.pronunciation = kana;
+      n += 1;
+    });
+    return n;
+  }
+
+  function applyGuestJaReadingMoves() {
+    const moves = guestJaReadingMoves();
+    const byId = Object.fromEntries(moves.map(m => [m.id, m]));
+    data.cards.forEach(card => {
+      const move = byId[card.id];
+      if (!move) return;
+      card.reading = move.fromPos;
+      card.pronunciation = move.fromPos;
+      card.pos = '';
+      card.partOfSpeech = '';
+    });
+    return moves.length;
   }
 
   /** Keep guest decks in session so signup/login can import them to the real account. */
@@ -262,9 +360,17 @@ const Store = (() => {
 
     const histRaw = await selectAll(() => sb.from('learning_history').select('*').eq('user_id', uid_).order('studied_at', { ascending: false }).order('id'));
 
+    let studyRaw = [];
+    try {
+      studyRaw = await selectAll(() => sb.from('study_log').select('id, card_id, studied_at').eq('user_id', uid_).order('studied_at').order('id'));
+    } catch (e) {
+      if (!/study_log|schema cache|does not exist|PGRST/i.test(errMsg(e))) throw e;
+    }
+
     const decks = (decksRaw || []).map(d => mapDeck(d, d.owner_id === uid_));
     const cards = cardsRaw.map(c => mapCard(c, progByCard[c.id]));
     const history = (histRaw || []).map(mapHist);
+    const studyLog = (studyRaw || []).map(r => ({ id: r.id, cardId: r.card_id, studiedAt: r.studied_at }));
 
     // lastStudiedAt on deck = max of my card progress / history for that deck
     const lastByDeck = {};
@@ -277,7 +383,7 @@ const Store = (() => {
     });
     decks.forEach(d => { d.lastStudiedAt = lastByDeck[d.id] || null; });
 
-    data = { decks, cards, history };
+    data = { decks, cards, history, studyLog };
     return data;
   }
 
@@ -304,6 +410,7 @@ const Store = (() => {
         createdAt: t, updatedAt: t, lastStudiedAt: null
       };
       data.decks.unshift(deck);
+      persistGuestData();
       return deck;
     }
     const row = {
@@ -339,6 +446,7 @@ const Store = (() => {
         visibility: 'private',
         updatedAt: now()
       });
+      persistGuestData();
       return deck;
     }
     const patch = {
@@ -370,6 +478,7 @@ const Store = (() => {
       data.decks = data.decks.filter(d => d.id !== id);
       data.cards = data.cards.filter(c => c.deckId !== id);
       data.history = data.history.filter(h => h.deckId !== id);
+      persistGuestData();
       return;
     }
     const { error } = await sb.from('decks').delete().eq('id', id);
@@ -436,6 +545,7 @@ const Store = (() => {
       const row = cardRow(deckId, fields);
       const card = mapCard({ ...row, id: uid(), deck_id: deckId, created_at: t, updated_at: t, imageLocal: !!fields.imageLocal }, null);
       data.cards.push(card);
+      persistGuestData();
       return card;
     }
     const full = cardRow(deckId, fields);
@@ -496,6 +606,7 @@ const Store = (() => {
         imageLocal: fields.imageLocal != null ? !!fields.imageLocal : keepLocal,
         imagePath: fields.imagePath != null ? String(fields.imagePath || '') : keepPath
       });
+      persistGuestData();
       return card;
     }
     const row = cardRow(null, fields);
@@ -541,6 +652,7 @@ const Store = (() => {
     if (isGuest()) {
       if (typeof CardImages !== 'undefined') { try { await CardImages.idbDel(id); } catch (_) {} }
       data.cards = data.cards.filter(c => c.id !== id);
+      persistGuestData();
       return;
     }
     const { error } = await sb.from('cards').delete().eq('id', id);
@@ -581,6 +693,7 @@ const Store = (() => {
         const deck = data.decks.find(d => d.id === card.deckId);
         if (deck && lastStudiedAt) deck.lastStudiedAt = lastStudiedAt;
       }
+      persistGuestData();
       return;
     }
     const row = {
@@ -600,6 +713,31 @@ const Store = (() => {
     }
   }
 
+  async function recordStudy(cardId) {
+    if (!cardId) return null;
+    if (!Array.isArray(data.studyLog)) data.studyLog = [];
+    const row = { id: uid(), cardId, studiedAt: now() };
+    data.studyLog.push(row);
+    if (isGuest()) {
+      persistGuestData();
+      return row;
+    }
+    try {
+      const { data: saved, error } = await sb.from('study_log').insert({
+        user_id: user.id,
+        card_id: cardId,
+        studied_at: row.studiedAt
+      }).select('id, card_id, studied_at').single();
+      if (error) throw error;
+      row.id = saved.id;
+      row.cardId = saved.card_id;
+      row.studiedAt = saved.studied_at;
+    } catch (e) {
+      if (!/study_log|schema cache|does not exist|PGRST/i.test(errMsg(e))) throw e;
+    }
+    return row;
+  }
+
   async function addHistory(entry) {
     if (isGuest()) {
       const h = {
@@ -614,6 +752,7 @@ const Store = (() => {
       data.history.unshift(h);
       const deck = data.decks.find(d => d.id === h.deckId);
       if (deck) deck.lastStudiedAt = h.studiedAt;
+      persistGuestData();
       return h;
     }
     const row = {
@@ -642,6 +781,7 @@ const Store = (() => {
       if (patch.correctAnswers != null) h.correctAnswers = patch.correctAnswers;
       if (patch.incorrectAnswers != null) h.incorrectAnswers = patch.incorrectAnswers;
       if (patch.studiedAt) h.studiedAt = patch.studiedAt;
+      persistGuestData();
       return h;
     }
     const row = {};
@@ -659,11 +799,11 @@ const Store = (() => {
   async function seedSamples() {
     const samples = [
       ['Japanese Basics', 'Everyday Japanese words', 'ja', [
-        ['ありがとう', 'Thank you', 'arigatou', 'phrase', 'ありがとうございます。', 'Thank you very much.'],
-        ['水', 'Water', 'mizu', 'noun', '', ''],
-        ['食べる', 'To eat', 'taberu', 'verb', '', ''],
-        ['大きい', 'Big', 'ookii', 'adjective', '', ''],
-        ['学校', 'School', 'gakkou', 'noun', '', '']
+        ['ありがとう', 'Thank you', 'ありがとう', 'phrase', 'ありがとうございます。', 'Thank you very much.'],
+        ['水', 'Water', 'みず', 'noun', '', ''],
+        ['食べる', 'To eat', 'たべる', 'verb', '', ''],
+        ['大きい', 'Big', 'おおきい', 'adjective', '', ''],
+        ['学校', 'School', 'がっこう', 'noun', '', '']
       ]],
       ['English Essentials', 'Useful advanced English words', 'en', [
         ['serendipity', 'Finding something good by chance', '/ˌserənˈdɪpɪti/', 'noun', '', ''],
@@ -679,6 +819,7 @@ const Store = (() => {
         await createCard(deck.id, { front, back, pronunciation, partOfSpeech, example, exampleTranslation, notes: '' });
       }
     }
+    persistGuestData();
   }
 
   // ---------- Auth ----------
@@ -735,7 +876,7 @@ const Store = (() => {
     clearAuthKeys(sessionStorage);
     user = null;
     guestMode = false;
-    data = { decks: [], cards: [], history: [] };
+    data = { decks: [], cards: [], history: [], studyLog: [] };
   }
 
   function onAuthChange(cb) {
@@ -751,7 +892,13 @@ const Store = (() => {
   const exportJSON = () => JSON.stringify({
     app: 'my-vocabulary', version: 2, exportedAt: now(),
     decks: data.decks.filter(d => d.isOwner),
-    cards: data.cards.filter(c => data.decks.find(d => d.id === c.deckId)?.isOwner),
+    cards: data.cards.filter(c => data.decks.find(d => d.id === c.deckId)?.isOwner).map(c => ({
+      ...c,
+      reading: c.reading || c.pronunciation || '',
+      pronunciation: c.reading || c.pronunciation || '',
+      pos: c.pos || c.partOfSpeech || '',
+      partOfSpeech: c.pos || c.partOfSpeech || ''
+    })),
     history: data.history
   }, null, 2);
 
@@ -891,15 +1038,16 @@ const Store = (() => {
     const { error } = await sb.rpc('delete_own_account');
     if (error) throw error;
     user = null;
-    data = { decks: [], cards: [], history: [] };
+    data = { decks: [], cards: [], history: [], studyLog: [] };
     try { await sb.auth.signOut(); } catch (_) {}
   }
 
   return {
     configured, initClient, load, get: () => data, getUser: () => user,
-    isGuest, enterGuest, exitGuest, hasGuestData, snapshotGuestForMigrate, migratePendingGuestData,
+    isGuest, enterGuest, exitGuest, hasGuestData, hasPersistedGuestData, persistGuestData, snapshotGuestForMigrate, migratePendingGuestData,
+    guestJaReadingMoves, applyGuestJaReadingMoves, fixGuestSampleJaReadings,
     createDeck, updateDeck, removeDeck, createCard, createCardsBulk, updateCard, removeCard,
-    upsertProgress, addHistory, updateHistory, seedSamples,
+    upsertProgress, recordStudy, addHistory, updateHistory, seedSamples,
     uploadCardImage, deleteImageIfUnused,
     getSession, signUp, signIn, resetPassword, signOut, onAuthChange, setPersistPreference,
     getProfile, updateProfile, uploadAvatar, changePassword, deleteAccount,

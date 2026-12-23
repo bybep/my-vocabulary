@@ -1,0 +1,20 @@
+-- Move Japanese readings out of part_of_speech into pronunciation.
+-- Live cards table stores reading in `pronunciation` and part of speech in `part_of_speech`.
+-- Columns `reading` and `pos` are not present on production.
+--
+-- DO NOT RUN until the owner reviews the preview and agrees.
+-- Preview rule:
+--   Japanese deck, pronunciation empty, part_of_speech is entirely kana
+--   (spaces, ー, and parentheses allowed) and contains at least one kana.
+
+-- update public.cards c
+-- set
+--   pronunciation = btrim(c.part_of_speech),
+--   part_of_speech = '',
+--   updated_at = now()
+-- from public.decks d
+-- where d.id = c.deck_id
+--   and (d.language = 'ja' or d.language like 'ja-%')
+--   and btrim(coalesce(c.pronunciation, '')) = ''
+--   and btrim(coalesce(c.part_of_speech, '')) ~ '^[ぁ-ゖァ-ヺーゝゞヽヾ[:space:]()（）]+$'
+--   and btrim(c.part_of_speech) ~ '[ぁ-ゖァ-ヺ]';

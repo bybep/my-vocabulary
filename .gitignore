@@ -21,3 +21,7 @@ supabase/.temp/
 
 # Local JMdict download cache
 scripts/.cache/
+
+# Local data backups (may contain user vocabulary)
+backups/
+

@@ -1,7 +1,37 @@
 /* Views and actions. Hash routes: #/ #/decks #/deck/:id #/study/:id #/quiz/:id #/stats #/login */
-let D = { decks: [], cards: [], history: [] };
+let D = { decks: [], cards: [], history: [], studyLog: [] };
 let currentProfile = null; // cached profile for dashboard / sidebar
 let pendingLearn = null; // { mode, id, pool, dir } when starting study/quiz from deck modal
+const decksView = { scope: 'all', q: '', lang: '' };
+const deckDetailView = new Map();
+const scrollByHash = new Map();
+let navDepth = 0;
+let navArmed = false;
+let lastNavHash = '#/';
+let restoreScrollY = null;
+
+function armNav() {
+  navDepth = 0;
+  navArmed = true;
+  lastNavHash = location.hash || '#/';
+  try { history.replaceState({ mvDepth: 0 }, '', location.href); } catch (_) {}
+}
+
+function goAppBack() {
+  if (navDepth > 0) {
+    history.back();
+    return;
+  }
+  if ((location.hash || '#/') !== '#/decks') location.hash = '#/decks';
+}
+
+function backLinkHtml() {
+  return `<a href="#/decks" class="back-link" data-app-back>${I18n.t('backPrev')}</a>`;
+}
+
+function readingColLabel(deck) {
+  return deckLangCode(deck) === 'ja' ? I18n.t('readingColJa') : readingLabelFor(deckLangCode(deck));
+}
 const $ = s => document.querySelector(s);
 const V = () => $('#view');
 const { esc } = UI;
@@ -105,7 +135,8 @@ function exampleCreditHtml(v) {
   const ai = I18n.t('exampleAiLabel');
   let text = '';
   let href = v?.exampleSourceUrl || '';
-  if (source === 'ai') text = ai;
+  if (source === 'manual') text = I18n.t('exampleManual');
+  else if (source === 'ai') text = ai;
   else if (source === 'jmdict') {
     text = I18n.t('jmdictCredit');
     href = href || 'https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project';
@@ -115,7 +146,7 @@ function exampleCreditHtml(v) {
     href = href || 'https://tatoeba.org';
   }
   if (v?.exampleTranslationAi && source !== 'ai') text += ` · ${ai}`;
-  if (!href) return `<span class="ex-credit">${esc(text)}</span>`;
+  if (!href || source === 'manual') return `<span class="ex-credit">${esc(text)}</span>`;
   return `<a class="ex-credit" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
 }
 function dictLookupHtml(term, lang) {
@@ -207,7 +238,13 @@ const empty = (icon, title, text, act, label, id = '') =>
   `<div class="empty"><div class="empty-ico">${icon}</div><h2>${title}</h2><p class="muted">${text}</p>${act ? `<button class="btn" data-act="${act}" data-id="${id}">${label}</button>` : ''}</div>`;
 const stat = (n, l, c = 'p', i = '') => `<div class="stat ${c}"><i class="ico">${i}</i><b>${n}</b><span>${l}</span></div>`;
 const lc = l => Lang.tagClass(l);
-const notFound = () => { V().innerHTML = `<h1>${I18n.t('notFound')}</h1><a class="btn" href="#/decks">${I18n.t('backToDecks')}</a>`; };
+const notFound = () => {
+  if (Store.isGuest()) {
+    location.hash = '#/';
+    return;
+  }
+  V().innerHTML = `<h1>${I18n.t('notFound')}</h1><a class="btn" href="#/decks">${I18n.t('backToDecks')}</a>`;
+};
 const visTag = d => {
   if (Store.isGuest()) return '';
   return d.visibility === 'public'
@@ -530,11 +567,82 @@ function dashboard() {
     ${startId ? `<a class="btn ghost" href="#/study/${startId}">${I18n.t('startFlashcards')}</a>` : `<a class="btn ghost" href="#/decks">${I18n.t('browseDecks')}</a>`}
   </div></div>
   <div class="stats">${stats}</div>
+  ${streakCardHtml()}
   <div class="card prog"><div class="row"><span>${I18n.t('learningProgress')}</span><b>${pct}%</b></div><div class="bar"><i style="width:${pct}%"></i></div></div>
   <h2>${I18n.t('recentlyStudied')}</h2>${recent.length ? `<div class="grid">${recent.map(deckCard).join('')}</div>` : `<p class="muted">${I18n.t('nothingStudied')}</p>`}
   <div class="row section-head"><h2>${I18n.t('yourDecks')}</h2><a href="#/decks">${I18n.t('viewAll')}</a></div>
   ${mine.length ? `<div class="grid">${mine.slice(0, 6).map(deckCard).join('')}</div>` : empty('📚', I18n.t('noDecks'), I18n.t('noDecksHint'), 'newDeck', I18n.t('newDeck'))}
   ${!guest && shared.length ? `<h2>${I18n.t('sharedEveryone')}</h2><div class="grid">${shared.slice(0, 6).map(deckCard).join('')}</div>` : ''}`;
+  maybeCelebrateStreak();
+}
+
+function streakSeenKey() {
+  const id = Store.getUser()?.id || 'guest';
+  return `myVocabulary.streakSeen.${id}`;
+}
+
+function readStreakSeen() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(streakSeenKey()) || '[]');
+    return Array.isArray(parsed) ? parsed.map(Number).filter(n => n > 0) : [];
+  } catch (_) { return []; }
+}
+
+function writeStreakSeen(list) {
+  try { localStorage.setItem(streakSeenKey(), JSON.stringify(list)); } catch (_) {}
+}
+
+function currentStreak() {
+  return Streak.summarize({
+    history: D.history || [],
+    studyLog: D.studyLog || [],
+    cards: D.cards || []
+  });
+}
+
+function streakCardHtml() {
+  const s = currentStreak();
+  const locale = (typeof Lang !== 'undefined' && Lang.uiLocale) ? Lang.uiLocale() : undefined;
+  const days = s.week.map(day => {
+    const label = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(new Date(`${day.key}T12:00:00`));
+    const stateKey = day.state === 'done' ? 'streakDone' : day.state === 'frozen' ? 'streakFrozen' : day.state === 'pending' ? 'streakPending' : day.state === 'future' ? 'streakPending' : 'streakMissed';
+    const mark = day.state === 'done' ? '●' : day.state === 'frozen' ? '❄' : day.state === 'pending' ? '○' : day.state === 'future' ? '·' : '–';
+    return `<div class="streak-day ${day.state}" title="${esc(I18n.t(stateKey))}"><span>${esc(label)}</span><b aria-hidden="true">${mark}</b></div>`;
+  }).join('');
+  const cardPct = Math.min(100, Math.round((Math.min(s.cardsToday, s.cardGoal) / s.cardGoal) * 100));
+  return `<section class="card streak-card" aria-label="${esc(I18n.t('streakTitle'))}">
+    <div class="streak-head">
+      <div class="streak-flame ${s.flame}" aria-hidden="true">🔥</div>
+      <div>
+        <h2>${esc(I18n.t('streakTitle'))}</h2>
+        <p class="streak-count">${esc(I18n.t('streakDays', { n: s.current }))}</p>
+        <p class="muted">${esc(I18n.t('streakRecord', { n: s.record }))} · ${esc(I18n.t(s.freezeAvailable ? 'streakFreezeLeft' : 'streakFreezeUsed'))}</p>
+      </div>
+    </div>
+    <div class="streak-week">${days}</div>
+    <div class="streak-today">
+      <div class="row"><span>${esc(I18n.t('streakToday', { n: Math.min(s.cardsToday, s.cardGoal), goal: s.cardGoal }))}</span><span>${esc(I18n.t(s.quizToday ? 'streakQuizDone' : 'streakQuizTodo'))}</span></div>
+      <div class="bar"><i style="width:${cardPct}%"></i></div>
+      <p class="muted">${esc(I18n.t('streakHint'))}</p>
+    </div>
+  </section>`;
+}
+
+function maybeCelebrateStreak() {
+  const s = currentStreak();
+  if (!s.todayDone) return;
+  const seen = readStreakSeen();
+  const hit = Streak.pendingMilestone(s.current, seen);
+  if (!hit) return;
+  const nextSeen = [...new Set([...seen, ...Streak.MILESTONES.filter(n => s.current >= n)])];
+  writeStreakSeen(nextSeen);
+  const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const note = document.createElement('div');
+  note.className = reduce ? 'streak-burst still' : 'streak-burst';
+  note.setAttribute('role', 'status');
+  note.textContent = I18n.t('streakMilestone', { n: hit });
+  document.body.appendChild(note);
+  setTimeout(() => note.remove(), reduce ? 1800 : 1600);
 }
 
 /* ---------- Deck list ---------- */
@@ -555,13 +663,20 @@ function decks() {
       <button type="button" data-scope="mine">${I18n.t('mine')}</button>
       ${sharedTab}
     </div>
-    <input id="q" placeholder="${esc(I18n.t('searchDecks'))}">
+    <input id="q" placeholder="${esc(I18n.t('searchDecks'))}" value="${esc(decksView.q)}">
     <div class="select-wrap field-select"><select id="lang" class="field-select-ctl"><option value="">${esc(I18n.t('allLanguages'))}</option>${langOpts.map(l => `<option value="${esc(l.value)}">${esc(l.label)}</option>`).join('')}</select></div>
   </div>
   ${guest ? `<p class="muted guest-share-hint">${I18n.t('signInToShare')}</p>` : ''}
   <div id="list"></div>`;
-  let scope = 'all';
+  let scope = ['all', 'mine', 'shared'].includes(decksView.scope) ? decksView.scope : 'all';
+  if (guest && scope === 'shared') scope = 'all';
+  if (decksView.lang && ![...$('#lang').options].some(o => o.value === decksView.lang)) decksView.lang = '';
+  $('#lang').value = decksView.lang;
+  $('#scope').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.scope === scope));
   const draw = () => {
+    decksView.scope = scope;
+    decksView.q = $('#q').value;
+    decksView.lang = $('#lang').value;
     const q = $('#q').value.toLowerCase(), l = $('#lang').value;
     const r = D.decks.filter(d => {
       if (guest && !d.isOwner) return false;
@@ -633,16 +748,30 @@ function pickLearnScope(id, mode) {
   }
 }
 
+const normSearch = s => (s || '').normalize('NFKC').toLowerCase();
+
+function filterCards(cards, keyword) {
+  const query = normSearch(keyword).trim();
+  if (!query) return cards;
+  return cards.filter(c => {
+    const view = cardView(c);
+    return normSearch(view.term).includes(query) || normSearch(c.back || view.meaningVi).includes(query);
+  });
+}
+
 function deckDetail(id) {
   const d = deckOf(id); if (!d) return notFound();
-  let q = '', sort = 'az', filter = 'all', page = 1, pageSize = 25;
+  const saved = deckDetailView.get(id) || {};
+  let q = saved.q || '', sort = saved.sort === 'newest' ? 'newest' : 'az';
+  let filter = ['all', 'mastered', 'unmastered'].includes(saved.filter) ? saved.filter : 'all';
+  let page = Math.max(1, Number(saved.page) || 1);
+  let pageSize = saved.pageSize === 50 ? 50 : 25;
+  const persistDeckView = () => deckDetailView.set(id, { q, sort, filter, page, pageSize });
   const selected = new Set();
   const expanded = new Set();
 
   const filteredCards = () => {
-    let cs = cardsOf(id);
-    const qq = q.trim().toLowerCase();
-    if (qq) cs = cs.filter(c => [c.front, c.back, c.pronunciation, c.partOfSpeech, c.example, c.notes].join(' ').toLowerCase().includes(qq));
+    let cs = filterCards(cardsOf(id), q);
     if (filter === 'mastered') cs = cs.filter(c => c.isMastered);
     if (filter === 'unmastered') cs = cs.filter(c => !c.isMastered);
     if (sort === 'newest') cs = [...cs].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -650,45 +779,18 @@ function deckDetail(id) {
     return cs;
   };
 
-  const render = () => {
-    const deck = deckOf(id); if (!deck) return notFound();
-    const all = cardsOf(id);
-    const { n, m, pct } = deckProgress(deck);
+  const cardListState = () => {
     const list = filteredCards();
     const pages = Math.max(1, Math.ceil(list.length / pageSize));
     if (page > pages) page = pages;
     const slice = list.slice((page - 1) * pageSize, page * pageSize);
-    const ownerMenu = deck.isOwner
-      ? `<div class="deck-head-menu">
-          <button type="button" class="btn ghost" data-act="editDeck" data-id="${id}">${I18n.t('edit')}</button>
-          <button type="button" class="icon-btn" data-menu="deck-head" aria-label="${I18n.t('moreActions')}" aria-expanded="false">⋯</button>
-          <div class="deck-menu" id="menu-deck-head" hidden>
-            <button type="button" class="danger" data-act="delDeck" data-id="${id}">${I18n.t('delete')}</button>
-          </div>
-        </div>`
-      : '';
-    const toolbar = all.length ? `<div class="card-toolbar">
-      <input id="cardQ" type="search" placeholder="${esc(I18n.t('searchCards'))}" value="${esc(q)}">
-      <div class="select-wrap"><select id="cardSort">
-        <option value="az"${sort === 'az' ? ' selected' : ''}>${I18n.t('sortAZ')}</option>
-        <option value="newest"${sort === 'newest' ? ' selected' : ''}>${I18n.t('sortNewest')}</option>
-      </select></div>
-      <div class="seg" id="cardFilter">
-        <button type="button" data-f="all"${filter === 'all' ? ' class="on"' : ''}>${I18n.t('filterAll')}</button>
-        <button type="button" data-f="unmastered"${filter === 'unmastered' ? ' class="on"' : ''}>${I18n.t('filterNotMastered')}</button>
-        <button type="button" data-f="mastered"${filter === 'mastered' ? ' class="on"' : ''}>${I18n.t('filterMastered')}</button>
-      </div>
-      <div class="select-wrap page-size"><select id="cardPageSize">
-        <option value="25"${pageSize === 25 ? ' selected' : ''}>25</option>
-        <option value="50"${pageSize === 50 ? ' selected' : ''}>50</option>
-      </select></div>
-    </div>` : '';
-    const bulk = deck.isOwner && selected.size ? `<div class="bulk-bar" role="status">
-      <span>${I18n.t('selectedN', { n: selected.size })}</span>
-      <button type="button" class="btn sm" id="bulkMaster">${I18n.t('bulkMaster')}</button>
-      <button type="button" class="btn ghost sm" id="bulkUnmaster">${I18n.t('bulkUnmaster')}</button>
-      <button type="button" class="btn danger sm" id="bulkDelete">${I18n.t('bulkDelete')}</button>
-    </div>` : '';
+    return { list, pages, slice };
+  };
+
+  const cardListHtml = deck => {
+    const all = cardsOf(id);
+    const showPos = all.some(c => cardView(c).pos);
+    const { list, pages, slice } = cardListState();
     const rows = slice.map(c => {
       const open = expanded.has(c.id);
       const hasMore = !!(c.example || c.exampleTranslation || c.notes);
@@ -700,9 +802,9 @@ function deckDetail(id) {
             ${Lang.hasSpeechVoice(deckLangCode(deck)) ? `<button type="button" class="icon-btn speak" data-speak-id="${c.id}" aria-label="${I18n.t('speak')}">🔊</button>` : ''}
             ${hasMore ? `<button type="button" class="linkish row-toggle" data-expand="${c.id}">${open ? I18n.t('collapseRow') : I18n.t('expandRow')}</button>` : ''}
           </div>
-          <small>${esc(cardView(c).reading)}</small>
-          ${open ? `<div class="row-extra">${cardView(c).example ? `<p>${esc(cardView(c).example)}${cardView(c).exampleVi ? `<br><small>${esc(cardView(c).exampleVi)}</small>` : ''}</p>` : ''}${cardView(c).note ? `<p><i>${esc(cardView(c).note)}</i></p>` : ''}</div>` : ''}
+          ${open ? `<div class="row-extra">${(cardView(c).example || cardView(c).exampleVi) ? `<p>${cardView(c).example ? esc(cardView(c).example) : ''}${cardView(c).exampleVi ? `${cardView(c).example ? '<br>' : ''}<small>${esc(cardView(c).exampleVi)}</small>` : ''}</p>` : ''}${cardView(c).note ? `<p><i>${esc(cardView(c).note)}</i></p>` : ''}</div>` : ''}
         </td>
+        <td class="reading-col" lang="${deckLangCode(deck)}">${esc(cardView(c).reading)}</td>
         <td class="meaning-col">
           <div class="meaning-with-img">
             ${deck.isOwner && !cardHasImage(c)
@@ -712,7 +814,7 @@ function deckDetail(id) {
           </div>
           ${cardView(c).termEn ? `<small class="term-en-inline">${esc(cardView(c).termEn)}</small>` : ''}
         </td>
-        <td class="pos-col">${posBadge(cardView(c).pos)}</td>
+        ${showPos ? `<td class="pos-col">${posBadge(cardView(c).pos)}</td>` : ''}
         <td class="master-col" data-label="${esc(I18n.t('mastered'))}"><input type="checkbox" data-act="toggle" data-id="${c.id}"${c.isMastered ? ' checked' : ''} aria-label="${I18n.t('mastered')}"></td>
         ${deck.isOwner ? `<td class="acts-col">
           <button type="button" class="icon-btn" data-menu="c-${c.id}" aria-label="${I18n.t('moreActions')}" aria-expanded="false">⋯</button>
@@ -723,37 +825,20 @@ function deckDetail(id) {
         </td>` : ''}
       </tr>`;
     }).join('');
-
-    V().innerHTML = `<a href="#/decks" class="back-link">${I18n.t('backDecks')}</a>
-    <div class="row section-head deck-detail-head">
-      <div class="deck-title-block">
-        <h1 class="deck-title" id="deckTitle" ${deck.isOwner ? `contenteditable="true" spellcheck="false" title="${esc(I18n.t('renameDeck'))}"` : ''}>${esc(deck.title)}</h1>
-        <p class="muted deck-desc">${esc(deck.description) || ''}</p>
-        <span class="tags">${visTag(deck)}${ownerTag(deck)}<span class="tag ${lc(deck.languageCode || deck.language)}">${esc(deckLangLabel(deck))}</span></span>
-        <div class="deck-meta">
-          <span>${I18n.t('masteredSummary', { m, n })}</span>
-          <span>· ${I18n.t('created')} ${fmt(deck.createdAt)}</span>
-          <span>· ${I18n.t('lastStudied')}: ${deck.lastStudiedAt ? fmt(deck.lastStudiedAt) : I18n.t('neverStudied')}</span>
-          ${deck.isOwner ? '' : `<span>${I18n.t('byOther')}</span>`}
-        </div>
-        <div class="card prog deck-mastery"><div class="row"><span>${I18n.t('learningProgress')}</span><b>${pct}%</b></div><div class="bar"><i style="width:${pct}%"></i></div></div>
-      </div>
-      <div class="acts deck-primary-acts">
-        <button type="button" class="btn" data-act="startStudy" data-id="${id}">${I18n.t('flashcards')}</button>
-        <button type="button" class="btn" data-act="startQuiz" data-id="${id}">${I18n.t('quiz')}</button>
-        ${ownerMenu}
-      </div>
-    </div>
-    ${deck.isOwner
-      ? `<div class="row"><h2>${I18n.t('cards')}</h2><div class="acts"><button class="btn" data-act="newCard" data-id="${id}">${I18n.t('addCard')}</button><button class="btn outline" data-act="importCards" data-id="${id}">${I18n.t('importBulk')}</button></div></div>`
-      : `<div class="row"><h2>${I18n.t('cards')}</h2><span class="muted">${I18n.t('readOnlyShared')}</span></div>`}
-    ${toolbar}${bulk}
-    ${all.length
-      ? (list.length
-        ? `<div class="tablewrap sticky-head"><table class="cards-table">
+    if (!all.length) {
+      return deck.isOwner
+        ? `<div class="empty"><div class="empty-ico">🃏</div><h2>${I18n.t('noCards')}</h2><p class="muted">${I18n.t('noCardsHint')}</p>
+            <div class="acts">
+              <button type="button" class="btn" data-act="newCard" data-id="${id}">${I18n.t('addCard')}</button>
+              <button type="button" class="btn outline" data-act="importCards" data-id="${id}">${I18n.t('importBulk')}</button>
+            </div></div>`
+        : `<p class="muted">${I18n.t('sharedEmpty')}</p>`;
+    }
+    if (!list.length) return `<p class="muted">${I18n.t('noCardMatch')}</p>`;
+    return `<div class="tablewrap sticky-head"><table class="cards-table">
             <thead><tr>
               ${deck.isOwner ? `<th class="check-col"><input type="checkbox" id="selAll" title="${esc(I18n.t('selectAll'))}"${slice.length && slice.every(c => selected.has(c.id)) ? ' checked' : ''}></th>` : ''}
-              <th>${I18n.t('word')}</th><th>${I18n.t('meaning')}</th><th>${I18n.t('partOfSpeechCol')}</th><th>${I18n.t('mastered')}</th>${deck.isOwner ? '<th></th>' : ''}
+              <th>${I18n.t('word')}</th><th>${esc(readingColLabel(deck))}</th><th>${I18n.t('meaning')}</th>${showPos ? `<th>${I18n.t('partOfSpeechCol')}</th>` : ''}<th>${I18n.t('mastered')}</th>${deck.isOwner ? '<th></th>' : ''}
             </tr></thead>
             <tbody>${rows}</tbody>
           </table></div>
@@ -761,39 +846,13 @@ function deckDetail(id) {
             <button type="button" class="btn ghost sm" id="pagePrev"${page <= 1 ? ' disabled' : ''}>←</button>
             <span>${page} / ${pages}</span>
             <button type="button" class="btn ghost sm" id="pageNext"${page >= pages ? ' disabled' : ''}>→</button>
-          </div>`
-        : `<p class="muted">${I18n.t('noCardMatch')}</p>`)
-      : (deck.isOwner
-        ? `<div class="empty"><div class="empty-ico">🃏</div><h2>${I18n.t('noCards')}</h2><p class="muted">${I18n.t('noCardsHint')}</p>
-            <div class="acts">
-              <button type="button" class="btn" data-act="newCard" data-id="${id}">${I18n.t('addCard')}</button>
-              <button type="button" class="btn outline" data-act="importCards" data-id="${id}">${I18n.t('importBulk')}</button>
-            </div></div>`
-        : `<p class="muted">${I18n.t('sharedEmpty')}</p>`)}`;
+          </div>`;
+  };
 
-    const titleEl = $('#deckTitle');
-    if (titleEl && deck.isOwner) {
-      titleEl.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); titleEl.blur(); } };
-      titleEl.onblur = async () => {
-        const next = titleEl.textContent.trim();
-        if (!next || next === deck.title) { titleEl.textContent = deck.title; return; }
-        try {
-          await withBusy(() => Store.updateDeck(id, { ...deck, title: next }));
-          D = Store.get();
-          UI.toast(I18n.t('deckUpdated'));
-          render();
-        } catch (_) { titleEl.textContent = deck.title; }
-      };
-    }
-    const qEl = $('#cardQ');
-    if (qEl) qEl.oninput = () => { q = qEl.value; page = 1; render(); };
-    const sortEl = $('#cardSort');
-    if (sortEl) sortEl.onchange = () => { sort = sortEl.value; page = 1; render(); };
-    const ps = $('#cardPageSize');
-    if (ps) ps.onchange = () => { pageSize = Number(ps.value) || 25; page = 1; render(); };
-    $('#cardFilter')?.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { filter = b.dataset.f; page = 1; render(); });
-    $('#pagePrev')?.addEventListener('click', () => { page--; render(); });
-    $('#pageNext')?.addEventListener('click', () => { page++; render(); });
+  const bindCardList = deck => {
+    const { slice } = cardListState();
+    $('#pagePrev')?.addEventListener('click', () => { page--; persistDeckView(); render(); });
+    $('#pageNext')?.addEventListener('click', () => { page++; persistDeckView(); render(); });
     $('#selAll')?.addEventListener('change', e => {
       slice.forEach(c => e.target.checked ? selected.add(c.id) : selected.delete(c.id));
       render();
@@ -832,7 +891,111 @@ function deckDetail(id) {
         render();
       } catch (ex) { UI.toast(Store.errMsg(ex), 'err'); }
     });
-    CardImages.hydrate(V());
+    CardImages.hydrate($('#cardList') || V());
+  };
+
+  const renderCardList = keyword => {
+    const deck = deckOf(id); if (!deck) return notFound();
+    q = keyword;
+    page = 1;
+    persistDeckView();
+    const box = $('#cardList');
+    if (!box) return render();
+    box.innerHTML = cardListHtml(deck);
+    bindCardList(deck);
+  };
+
+  const render = () => {
+    const deck = deckOf(id); if (!deck) return notFound();
+    const all = cardsOf(id);
+    const { n, m, pct } = deckProgress(deck);
+    const ownerMenu = deck.isOwner
+      ? `<div class="deck-head-menu">
+          <button type="button" class="btn ghost" data-act="editDeck" data-id="${id}">${I18n.t('edit')}</button>
+          <button type="button" class="icon-btn" data-menu="deck-head" aria-label="${I18n.t('moreActions')}" aria-expanded="false">⋯</button>
+          <div class="deck-menu" id="menu-deck-head" hidden>
+            <button type="button" class="danger" data-act="delDeck" data-id="${id}">${I18n.t('delete')}</button>
+          </div>
+        </div>`
+      : '';
+    const toolbar = all.length ? `<div class="card-toolbar">
+      <input id="cardQ" type="search" placeholder="${esc(I18n.t('searchCards'))}" value="${esc(q)}">
+      <div class="select-wrap"><select id="cardSort">
+        <option value="az"${sort === 'az' ? ' selected' : ''}>${I18n.t('sortAZ')}</option>
+        <option value="newest"${sort === 'newest' ? ' selected' : ''}>${I18n.t('sortNewest')}</option>
+      </select></div>
+      <div class="seg" id="cardFilter">
+        <button type="button" data-f="all"${filter === 'all' ? ' class="on"' : ''}>${I18n.t('filterAll')}</button>
+        <button type="button" data-f="unmastered"${filter === 'unmastered' ? ' class="on"' : ''}>${I18n.t('filterNotMastered')}</button>
+        <button type="button" data-f="mastered"${filter === 'mastered' ? ' class="on"' : ''}>${I18n.t('filterMastered')}</button>
+      </div>
+      <div class="select-wrap page-size"><select id="cardPageSize">
+        <option value="25"${pageSize === 25 ? ' selected' : ''}>25</option>
+        <option value="50"${pageSize === 50 ? ' selected' : ''}>50</option>
+      </select></div>
+    </div>` : '';
+    const bulk = deck.isOwner && selected.size ? `<div class="bulk-bar" role="status">
+      <span>${I18n.t('selectedN', { n: selected.size })}</span>
+      <button type="button" class="btn sm" id="bulkMaster">${I18n.t('bulkMaster')}</button>
+      <button type="button" class="btn ghost sm" id="bulkUnmaster">${I18n.t('bulkUnmaster')}</button>
+      <button type="button" class="btn danger sm" id="bulkDelete">${I18n.t('bulkDelete')}</button>
+    </div>` : '';
+
+    persistDeckView();
+    V().innerHTML = `${backLinkHtml()}
+    <div class="row section-head deck-detail-head">
+      <div class="deck-title-block">
+        <h1 class="deck-title" id="deckTitle" ${deck.isOwner ? `contenteditable="true" spellcheck="false" title="${esc(I18n.t('renameDeck'))}"` : ''}>${esc(deck.title)}</h1>
+        <p class="muted deck-desc">${esc(deck.description) || ''}</p>
+        <span class="tags">${visTag(deck)}${ownerTag(deck)}<span class="tag ${lc(deck.languageCode || deck.language)}">${esc(deckLangLabel(deck))}</span></span>
+        <div class="deck-meta">
+          <span>${I18n.t('masteredSummary', { m, n })}</span>
+          <span>· ${I18n.t('created')} ${fmt(deck.createdAt)}</span>
+          <span>· ${I18n.t('lastStudied')}: ${deck.lastStudiedAt ? fmt(deck.lastStudiedAt) : I18n.t('neverStudied')}</span>
+          ${deck.isOwner ? '' : `<span>${I18n.t('byOther')}</span>`}
+        </div>
+        <div class="card prog deck-mastery"><div class="row"><span>${I18n.t('learningProgress')}</span><b>${pct}%</b></div><div class="bar"><i style="width:${pct}%"></i></div></div>
+      </div>
+      <div class="acts deck-primary-acts">
+        <button type="button" class="btn" data-act="startStudy" data-id="${id}">${I18n.t('flashcards')}</button>
+        <button type="button" class="btn" data-act="startQuiz" data-id="${id}">${I18n.t('quiz')}</button>
+        ${ownerMenu}
+      </div>
+    </div>
+    ${deck.isOwner
+      ? `<div class="row"><h2>${I18n.t('cards')}</h2><div class="acts"><button class="btn" data-act="newCard" data-id="${id}">${I18n.t('addCard')}</button><button class="btn outline" data-act="importCards" data-id="${id}">${I18n.t('importBulk')}</button></div></div>`
+      : `<div class="row"><h2>${I18n.t('cards')}</h2><span class="muted">${I18n.t('readOnlyShared')}</span></div>`}
+    ${toolbar}${bulk}
+    <div id="cardList">${cardListHtml(deck)}</div>`;
+
+    const titleEl = $('#deckTitle');
+    if (titleEl && deck.isOwner) {
+      titleEl.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); titleEl.blur(); } };
+      titleEl.onblur = async () => {
+        const next = titleEl.textContent.trim();
+        if (!next || next === deck.title) { titleEl.textContent = deck.title; return; }
+        try {
+          await withBusy(() => Store.updateDeck(id, { ...deck, title: next }));
+          D = Store.get();
+          UI.toast(I18n.t('deckUpdated'));
+          render();
+        } catch (_) { titleEl.textContent = deck.title; }
+      };
+    }
+    const qEl = $('#cardQ');
+    if (qEl) {
+      let composing = false;
+      const run = () => renderCardList(qEl.value);
+      qEl.addEventListener('compositionstart', () => { composing = true; });
+      qEl.addEventListener('compositionend', () => { composing = false; run(); });
+      qEl.addEventListener('input', e => { if (!composing && !e.isComposing) run(); });
+    }
+    const sortEl = $('#cardSort');
+    if (sortEl) sortEl.onchange = () => { sort = sortEl.value; page = 1; persistDeckView(); render(); };
+    const ps = $('#cardPageSize');
+    if (ps) ps.onchange = () => { pageSize = Number(ps.value) || 25; page = 1; persistDeckView(); render(); };
+    $('#cardFilter')?.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { filter = b.dataset.f; page = 1; persistDeckView(); render(); });
+    bindCardList(deck);
     const applyBulk = async (fn) => {
       const ids = [...selected];
       try {
@@ -877,6 +1040,7 @@ function study(id, pool) {
   let sess = null;
   let undoTimer = null;
   let ptr = null;
+  let hideImage = false;
 
   const ensureSess = async () => {
     if (sess) return sess;
@@ -927,7 +1091,7 @@ function study(id, pool) {
   function showSummary() {
     keyHandler = null;
     V().innerHTML = `<div class="study-shell">
-      <a href="#/decks" class="back-link">${I18n.t('backDecks')}</a>
+      ${backLinkHtml()}
       <div class="study-summary card">
         <h1>${I18n.t('sessionDone')}</h1>
         <div class="stats">
@@ -938,7 +1102,7 @@ function study(id, pool) {
         <div class="acts center" style="justify-content:center;margin-top:16px">
           <button type="button" class="btn" id="reviewMissed">${I18n.t('reviewMissed')}</button>
           <button type="button" class="btn outline" id="restartAll">${I18n.t('restartAll')}</button>
-          <a class="btn ghost" href="#/decks">${I18n.t('backDecks')}</a>
+          <button type="button" class="btn ghost" data-app-back>${I18n.t('backPrev')}</button>
         </div>
       </div>
     </div>`;
@@ -953,10 +1117,13 @@ function study(id, pool) {
     const c = cards[i];
     const v = cardView(c);
     const mobileHint = window.matchMedia('(max-width: 760px)').matches;
-    V().innerHTML = `<div class="study-shell">
+    V().innerHTML = `<div class="study-shell${hideImage ? ' hide-study-image' : ''}">
       <div class="study-top">
-        <a href="#/decks" class="back-link">${I18n.t('backDecks')}</a>
-        <button type="button" class="btn ghost sm" id="shuf">${I18n.t('shuffle')}</button>
+        ${backLinkHtml()}
+        <div class="study-top-acts">
+          ${cardHasImage(c) ? `<button type="button" class="btn ghost sm" id="toggleImg">${I18n.t(hideImage ? 'showImage' : 'hideImage')}</button>` : ''}
+          <button type="button" class="btn ghost sm" id="shuf">${I18n.t('shuffle')}</button>
+        </div>
       </div>
       <div class="study-progress">
         <div class="row">
@@ -970,28 +1137,16 @@ function study(id, pool) {
         <div class="swipe-label no nav" id="swipeNo">${I18n.t('nextShort')} →</div>
         <div class="flip${flipped ? ' on' : ''}" id="fc">
           <div class="face front" lang="${lang}">
-            <div class="face-label">${I18n.t('termLabel')}</div>
+            <div class="face-deck">${esc(deck.title)}</div>
             <h2 class="term-ja">${esc(v.term)}</h2>
-            <p class="flip-cue"><span class="flip-ico" aria-hidden="true">↻</span> ${I18n.t('tapToFlip')}</p>
+            ${cardHasImage(c) ? `<img class="face-img" alt="" data-card-image="${c.id}" data-image-path="${esc(c.imagePath || '')}" hidden>` : ''}
             ${speakBtnHtml('speakFront', deck)}
           </div>
           <div class="face back" lang="${lang}">
-            <div class="back-head">
-              <div class="term-line">
-                <span class="term-src">${esc(v.term)}</span>
-                ${v.reading ? `<span class="term-reading">· ${esc(v.reading)}</span>` : ''}
-                ${speakBtnHtml('speakBack', deck)}
-              </div>
-            </div>
-            <div class="face-label meaning-label">${I18n.t('meaningLabel')}</div>
+            ${v.reading ? `<p class="term-reading">${esc(v.reading)}</p>` : ''}
             <h2 class="meaning-vi">${esc(v.meaningVi || v.term)}</h2>
             ${v.termEn ? `<p class="term-en">${esc(v.termEn)}</p>` : ''}
-            ${v.pos ? `<p>${posBadge(v.pos)}</p>` : ''}
-            ${cardHasImage(cards[i]) ? `<img class="face-img" alt="" data-card-image="${cards[i].id}" data-image-path="${esc(cards[i].imagePath || '')}" hidden>` : ''}
-            ${v.example ? `<p class="ex">${esc(v.example)}${v.exampleReading ? `<br><small>${esc(v.exampleReading)}</small>` : ''}${v.exampleVi ? `<br><small>${esc(v.exampleVi)}</small>` : ''}${exampleCreditHtml(v)}</p>` : ''}
-            ${v.note ? `<p class="note"><i>${esc(v.note)}</i></p>` : ''}
-            ${dictLookupHtml(v.term, lang)}
-            <span class="master-pill ${v.isMastered ? 'yes' : 'no'}">${v.isMastered ? I18n.t('mastered') : I18n.t('notMastered')}</span>
+            ${(v.example || v.exampleVi) ? `<p class="ex">${v.example ? esc(v.example) : ''}${v.exampleReading ? `<br><small>${esc(v.exampleReading)}</small>` : ''}${v.exampleVi ? `<br><small>${esc(v.exampleVi)}</small>` : ''}${exampleCreditHtml(v)}</p>` : ''}
           </div>
         </div>
       </div>
@@ -1002,7 +1157,7 @@ function study(id, pool) {
           <button type="button" class="btn ok mark-btn" id="yes" ${flipped ? '' : 'disabled'}>${I18n.t('mastered')} <kbd>M</kbd></button>
         </div>
       </div>
-      <button type="button" class="btn ghost sm undo-btn" id="undoBtn" hidden>${I18n.t('undo')}</button>
+      <button type="button" class="btn ghost sm undo-btn" id="undoBtn" ${undoStack.length ? '' : 'hidden'}>${I18n.t('undo')}</button>
     </div>`;
     bindCard();
   }
@@ -1011,7 +1166,12 @@ function study(id, pool) {
     const flip = flipEl();
     const swipe = swipeEl();
     $('#speakFront')?.addEventListener('click', e => { e.stopPropagation(); speakText(cardView(cards[i]).term, deck); });
-    $('#speakBack')?.addEventListener('click', e => { e.stopPropagation(); speakText(cardView(cards[i]).term, deck); });
+    $('#toggleImg')?.addEventListener('click', e => {
+      e.stopPropagation();
+      hideImage = !hideImage;
+      V().querySelector('.study-shell')?.classList.toggle('hide-study-image', hideImage);
+      e.currentTarget.textContent = I18n.t(hideImage ? 'showImage' : 'hideImage');
+    });
     $('#yes').onclick = () => go({ step: 1, side: 1, grade: true });
     $('#no').onclick = () => go({ step: 1, side: -1, grade: false });
     $('#shuf').onclick = () => {
@@ -1200,6 +1360,7 @@ function study(id, pool) {
   async function touchCard(c) {
     seen.add(c.id);
     try {
+      await Store.recordStudy(c.id);
       await Store.upsertProgress(c.id, { isMastered: c.isMastered, lastStudiedAt: Store.now() });
       await syncHistory();
     } catch (e) { UI.toast(Store.errMsg(e), 'err'); }
@@ -1208,9 +1369,7 @@ function study(id, pool) {
   function showUndoChip() {
     const btn = $('#undoBtn');
     if (!btn) return;
-    btn.hidden = false;
-    clearTimeout(undoTimer);
-    undoTimer = setTimeout(() => { if (btn) btn.hidden = true; }, 4000);
+    btn.hidden = !undoStack.length;
   }
 
   async function undoLast() {
@@ -1235,7 +1394,7 @@ function study(id, pool) {
 
   const leaveStudy = () => {
     keyHandler = null;
-    location.hash = '#/decks';
+    goAppBack();
   };
 
   keyHandler = e => {
@@ -1377,6 +1536,69 @@ function quiz(id, pool, presetDir) {
 }
 
 /* ---------- Statistics ---------- */
+let statsActivityOpen = false;
+const ACTIVITY_DAYS = 3;
+
+function localDateKey(value) {
+  const dt = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(dt.getTime())) return '';
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function flashcardDays(history) {
+  const days = new Map();
+  const ordered = [...history].sort((a, b) => String(b.studiedAt || '').localeCompare(String(a.studiedAt || '')));
+  for (const h of ordered) {
+    if (h.type !== 'flashcard') continue;
+    const count = Number(h.totalQuestions) || 0;
+    if (count <= 0) continue;
+    const key = localDateKey(h.studiedAt);
+    if (!key) continue;
+    if (!days.has(key)) days.set(key, new Map());
+    const deckMap = days.get(key);
+    deckMap.set(h.deckId, (deckMap.get(h.deckId) || 0) + count);
+  }
+  return [...days.keys()].sort((a, b) => b.localeCompare(a)).map(key => ({
+    key,
+    decks: [...days.get(key).entries()].map(([deckId, count]) => ({ deckId, count }))
+  }));
+}
+
+function activityDateLabel(key) {
+  const today = localDateKey(new Date());
+  const prev = new Date();
+  prev.setHours(12, 0, 0, 0);
+  prev.setDate(prev.getDate() - 1);
+  if (key === today) return I18n.t('today');
+  if (key === localDateKey(prev)) return I18n.t('yesterday');
+  const parts = key.split('-');
+  return `${parts[2]}/${parts[1]}`;
+}
+
+function recentActivityHtml() {
+  const days = flashcardDays(D.history);
+  if (!days.length) return `<p class="muted">${I18n.t('noActivity')}</p>`;
+  const shown = statsActivityOpen ? days : days.slice(0, ACTIVITY_DAYS);
+  const rows = shown.map(day => {
+    const tags = day.decks.map(({ deckId, count }) => {
+      const deck = deckOf(deckId);
+      const name = deck ? deck.title : '(deleted)';
+      const text = I18n.t('activityDeckCards', { name, n: count });
+      return deck
+        ? `<a class="tag" href="#/deck/${esc(deckId)}">${esc(text)}</a>`
+        : `<span class="tag b">${esc(text)}</span>`;
+    }).join('');
+    return `<div class="activity-day"><span class="activity-date">${esc(activityDateLabel(day.key))}</span><div class="tags activity-decks">${tags}</div></div>`;
+  }).join('');
+  const more = days.length > ACTIVITY_DAYS
+    ? `<button type="button" class="btn ghost activity-more" id="activityMore">${esc(I18n.t(statsActivityOpen ? 'activityCollapse' : 'activityMore'))}</button>`
+    : '';
+  return `<div class="card activity-card">${rows}${more}</div>`;
+}
+
 function stats() {
   const total = D.cards.length, m = D.cards.filter(c => c.isMastered).length, studied = D.cards.filter(c => c.lastStudiedAt).length;
   const rate = total ? Math.round(m / total * 100) : 0, title = id => deckOf(id)?.title || '(deleted)';
@@ -1386,7 +1608,9 @@ function stats() {
   <div class="stats">${stat(studied, I18n.t('wordsStudied'), 'c', 'Aa')}${stat(m, I18n.t('mastered'), 'g', '✔')}${stat(rate + '%', I18n.t('completion'), 'p', '%')}${stat(quizzes.length, I18n.t('quizzesTaken'), 'y', '?')}</div>
   <div class="card prog"><div class="row"><span>${I18n.t('overallMastery')}</span><b>${rate}%</b></div><div class="bar"><i style="width:${rate}%"></i></div></div>
   <h2>${I18n.t('quizHistory')}</h2>${quizzes.length ? `<div class="tablewrap"><table><tr><th>${I18n.t('date')}</th><th>${I18n.t('deck')}</th><th>${I18n.t('correct')}</th><th>${I18n.t('incorrect')}</th><th>${I18n.t('score')}</th></tr>${quizzes.slice(0, 20).map(h => `<tr><td>${fmtT(h.studiedAt)}</td><td>${esc(title(h.deckId))}</td><td>${h.correctAnswers}</td><td>${h.incorrectAnswers}</td><td>${h.totalQuestions ? Math.round(h.correctAnswers / h.totalQuestions * 100) : 0}%</td></tr>`).join('')}</table></div>` : `<p class="muted">${I18n.t('noQuizzes')}</p>`}
-  <h2>${I18n.t('recentActivity')}</h2>${hist.length ? `<div class="card"><ul>${hist.slice(0, 10).map(h => `<li>${fmtT(h.studiedAt)} — ${h.type === 'flashcard' ? `${I18n.t('flashcards')}: ${h.totalQuestions} · <b>${esc(title(h.deckId))}</b>` : `${I18n.t('quiz')}: <b>${esc(title(h.deckId))}</b> ${h.correctAnswers}/${h.totalQuestions}`}</li>`).join('')}</ul></div>` : `<p class="muted">${I18n.t('noActivity')}</p>`}`;
+  <h2>${I18n.t('recentActivity')}</h2>${recentActivityHtml()}`;
+  const more = $('#activityMore');
+  if (more) more.onclick = () => { statsActivityOpen = !statsActivityOpen; stats(); };
 }
 
 /* ---------- Actions ---------- */
@@ -2539,55 +2763,8 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
   setTimeout(() => termIn.focus(), 30);
 }
 
-const POS = { a: 'adjective', adj: 'adjective', n: 'noun', v: 'verb', adv: 'adverb', prep: 'preposition', conj: 'conjunction', phr: 'phrase', phrase: 'phrase' };
-
-/* Parse paste/file text into card fields. Supports:
-   word|meaning
-   word<TAB>meaning
-   word,meaning
-   word|pos|ipa|meaning   (pos: n/v/a/…)
-*/
-function parseBulkCards(text) {
-  const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
-  const out = [], errors = [];
-  lines.forEach((raw, idx) => {
-    const line = raw.trim();
-    if (!line) return;
-    if (/^(word|front|term)\b/i.test(line) && /meaning|back|definition/i.test(line)) return; // header
-    let parts;
-    if (line.includes('|')) parts = line.split('|').map(s => s.trim());
-    else if (line.includes('\t')) parts = line.split('\t').map(s => s.trim());
-    else if (line.includes(';')) parts = line.split(';').map(s => s.trim());
-    else if (line.includes(',')) {
-      // simple CSV: only split on first comma if many commas in meaning
-      const m = line.match(/^([^,]+),(.*)$/);
-      parts = m ? [m[1].trim(), m[2].trim()] : [line];
-    } else parts = [line];
-
-    let front = '', back = '', pronunciation = '', partOfSpeech = '';
-    if (parts.length >= 4) {
-      front = parts[0];
-      partOfSpeech = POS[parts[1].toLowerCase()] || parts[1];
-      pronunciation = parts[2];
-      back = parts.slice(3).join(' | ');
-    } else if (parts.length === 3) {
-      front = parts[0];
-      // middle could be IPA or POS
-      if (/^\/.+\/$/.test(parts[1]) || parts[1].startsWith('/')) {
-        pronunciation = parts[1]; back = parts[2];
-      } else {
-        partOfSpeech = POS[parts[1].toLowerCase()] || parts[1]; back = parts[2];
-      }
-    } else if (parts.length === 2) {
-      front = parts[0]; back = parts[1];
-    } else {
-      errors.push(I18n.t('lineNeedWord', { n: idx + 1 }));
-      return;
-    }
-    if (!front || !back) { errors.push(I18n.t('lineEmpty', { n: idx + 1 })); return; }
-    out.push({ front, back, pronunciation, partOfSpeech, example: '', exampleTranslation: '', notes: '' });
-  });
-  return { cards: out, errors };
+function parseBulkCards(text, lang) {
+  return BulkImport.parse(text, { lang, t: (key, vars) => I18n.t(key, vars) });
 }
 
 let importDeckId = null;
@@ -2680,67 +2857,163 @@ const acts = {
     const d = deckOf(id);
     if (!d?.isOwner) return UI.toast(I18n.t('onlyOwnerImport'), 'err');
     importDeckId = id;
-    const o = UI.modal(`
-      <div class="modal-head"><h2>${I18n.t('importTitle')}</h2></div>
-      <div class="modal-body">
-        <p class="muted">${I18n.t('importHint')}</p>
-        <p class="muted">${I18n.t('importLimitHint', { n: BulkImport.LIMIT })}</p>
-        <ul class="muted" style="margin-top:0">
-          <li><code>hello|xin chào</code></li>
+    const importLang = deckLangCode(d);
+    const jaImport = importLang === 'ja';
+    const sampleCopy = jaImport
+      ? '勉強|べんきょう|học|例:毎日勉強します。|訳:Tôi học mỗi ngày.'
+      : 'hello|xin chào|例:Hello, everyone.|訳:Xin chào mọi người.';
+    const sampleShow = jaImport
+      ? '勉強|べんきょう|học|例:…|訳:…'
+      : 'hello|xin chào|例:…|訳:…';
+    const moreFormats = jaImport
+      ? `<li><code>勉強|べんきょう|học</code></li>
+          <li><code>勉強[Tab]べんきょう[Tab]học</code></li>
+          <li><code>勉強|n|べんきょう|học</code></li>
+          <li>${esc(I18n.t('importHintJa'))}</li>`
+      : `<li><code>hello|xin chào</code></li>
           <li><code>hello[Tab]xin chào</code></li>
-          <li><code>serendipity|n|/ˌserənˈdɪpəti/|sự tình cờ may mắn</code></li>
-        </ul>
-        <label>${I18n.t('wordList')}<textarea id="bulkText" rows="10" placeholder="word|meaning&#10;another|nghĩa"></textarea></label>
-        <div class="row" style="margin-top:8px">
-          <button type="button" class="btn ghost" id="bulkFile">${I18n.t('chooseFile')}</button>
-          <span class="muted" id="bulkPreview"></span>
+          <li><code>serendipity|n|/ˌserənˈdɪpəti/|sự tình cờ may mắn</code></li>`;
+    const midLabel = jaImport ? I18n.t('readingColJa') : I18n.t('pronunciation');
+    const o = UI.modal(`
+      <div class="modal-head import-head">
+        <div>
+          <h2>${esc(I18n.t('importTitle'))}</h2>
+          <p class="muted import-lead">${esc(I18n.t('importLead', { n: BulkImport.LIMIT }))}</p>
+        </div>
+        <button type="button" class="import-close" data-x aria-label="${esc(I18n.t('dismiss'))}">✕</button>
+      </div>
+      <div class="modal-body import-body">
+        <div class="import-sample">
+          <code id="bulkSample">${esc(sampleShow)}</code>
+          <button type="button" class="btn ghost sm" id="bulkCopy">${esc(I18n.t('importCopy'))}</button>
+        </div>
+        <details class="import-more">
+          <summary>${esc(I18n.t('importMoreFormats'))}</summary>
+          <ul class="muted">${moreFormats}</ul>
+        </details>
+        <div class="tabs import-tabs" role="tablist">
+          <button type="button" class="tab on" role="tab" aria-selected="true" data-import-tab="paste">${esc(I18n.t('importPasteTab'))}</button>
+          <button type="button" class="tab" role="tab" aria-selected="false" data-import-tab="file">${esc(I18n.t('importUploadTab'))}</button>
+        </div>
+        <div id="bulkPastePane">
+          <label class="sr-only" for="bulkText">${esc(I18n.t('wordList'))}</label>
+          <textarea id="bulkText" placeholder="${esc(sampleCopy)}"></textarea>
+        </div>
+        <div id="bulkFilePane" hidden>
+          <button type="button" class="import-drop" id="bulkFile">${esc(I18n.t('importDrop'))}</button>
+          <p class="muted" id="bulkFileName"></p>
+        </div>
+        <div class="import-preview" id="bulkPreviewBox" hidden>
+          <p class="import-preview-sum" id="bulkPreview"></p>
+          <div class="import-preview-table tablewrap">
+            <table>
+              <thead><tr>
+                <th>${esc(I18n.t('word'))}</th>
+                <th>${esc(midLabel)}</th>
+                <th>${esc(I18n.t('meaning'))}</th>
+                <th>${esc(I18n.t('example'))}</th>
+              </tr></thead>
+              <tbody id="bulkPreviewRows"></tbody>
+            </table>
+          </div>
+          <div id="bulkIssues"></div>
         </div>
         <p class="err" id="bulkErr"></p>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn ghost" data-x>${I18n.t('cancel')}</button>
+        <button type="button" class="btn ghost" data-x>${esc(I18n.t('cancel'))}</button>
         <div class="footer-actions">
-          <button type="button" class="btn" id="bulkGo">${I18n.t('import')}</button>
+          <button type="button" class="btn" id="bulkGo" disabled>${esc(I18n.t('importNCards', { n: 0 }))}</button>
         </div>
       </div>`, { sheet: true, wide: true, sticky: true });
+    o.classList.add('import-overlay');
+    o.querySelector('.modal').classList.add('import-modal');
     const ta = o.querySelector('#bulkText');
     const err = o.querySelector('#bulkErr');
     const preview = o.querySelector('#bulkPreview');
+    const previewBox = o.querySelector('#bulkPreviewBox');
+    const previewRows = o.querySelector('#bulkPreviewRows');
+    const issues = o.querySelector('#bulkIssues');
     const importBtn = o.querySelector('#bulkGo');
+    const existingTerms = cardsOf(id).map(c => c.term || c.front || '');
+    const setTab = name => {
+      o.querySelectorAll('[data-import-tab]').forEach(btn => {
+        const on = btn.dataset.importTab === name;
+        btn.classList.toggle('on', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      o.querySelector('#bulkPastePane').hidden = name !== 'paste';
+      o.querySelector('#bulkFilePane').hidden = name !== 'file';
+    };
+    const review = () => {
+      const { cards, errors } = parseBulkCards(ta.value, importLang);
+      const { ready, duplicates } = BulkImport.splitDuplicates(cards, existingTerms);
+      const gate = BulkImport.check(ready.length);
+      return { cards, errors, ready, duplicates, gate };
+    };
     const refresh = () => {
-      const { cards, errors } = parseBulkCards(ta.value);
-      const gate = BulkImport.check(cards.length);
-      preview.textContent = cards.length ? I18n.t('cardsReady', { n: cards.length }) : '';
-      err.textContent = gate.ok
-        ? errors.slice(0, 3).join(' · ')
-        : I18n.t('importOverLimit', { count: gate.count, n: gate.limit });
-      importBtn.disabled = !gate.ok;
+      const { cards, errors, ready, duplicates, gate } = review();
+      const hasInput = !!ta.value.trim();
+      previewBox.hidden = !hasInput;
+      preview.textContent = hasInput
+        ? I18n.t('importPreview', { ready: ready.length, bad: errors.length })
+        : '';
+      previewRows.innerHTML = ready.map(card => `<tr>
+        <td lang="${esc(importLang)}">${esc(card.front)}</td>
+        <td lang="${esc(importLang)}">${esc(card.pronunciation || card.partOfSpeech || '')}</td>
+        <td>${esc(card.back)}</td>
+        <td>${esc(card.example || '')}</td>
+      </tr>`).join('');
+      const dupHtml = duplicates.map(card => {
+        const inDeck = existingTerms.some(t => String(t || '').trim().toLowerCase() === String(card.front || '').trim().toLowerCase());
+        const key = inDeck ? 'importDupDeck' : 'importDupList';
+        return `<p class="import-issue warn">▲ ${esc(I18n.t(key, { n: card.line, word: card.front }))}</p>`;
+      }).join('');
+      const errHtml = errors.map(msg => `<p class="import-issue">▲ ${esc(msg)}</p>`).join('');
+      const dupSum = duplicates.length ? `<p class="import-issue warn">${esc(I18n.t('importDupSkip', { n: duplicates.length }))}</p>` : '';
+      issues.innerHTML = dupSum + errHtml + dupHtml;
+      err.textContent = gate.ok ? '' : I18n.t('importOverLimit', { count: gate.count, n: gate.limit });
+      importBtn.disabled = !gate.ok || !ready.length;
+      importBtn.textContent = I18n.t('importNCards', { n: ready.length });
     };
     ta.oninput = refresh;
-    o.querySelector('[data-x]').onclick = o.close;
+    o.querySelectorAll('[data-x]').forEach(btn => { btn.onclick = o.close; });
+    o.querySelectorAll('[data-import-tab]').forEach(btn => {
+      btn.onclick = () => setTab(btn.dataset.importTab);
+    });
     o.querySelector('#bulkFile').onclick = () => $('#importCardsFile').click();
+    o.querySelector('#bulkCopy').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(sampleCopy);
+        UI.toast(I18n.t('importCopied'));
+      } catch (_) {
+        ta.value = sampleCopy;
+        setTab('paste');
+        refresh();
+        ta.focus();
+      }
+    };
     o.querySelector('#bulkGo').onclick = async () => {
-      const { cards, errors } = parseBulkCards(ta.value);
-      if (!cards.length) { err.textContent = errors[0] || I18n.t('noValidCards'); return; }
-      const gate = BulkImport.check(cards.length);
+      const { cards, ready, gate } = review();
+      if (!ready.length) { err.textContent = I18n.t('noValidCards'); return; }
       if (!gate.ok) {
-        err.textContent = I18n.t('importOverLimit', { count: gate.count, n: gate.limit });
+        err.textContent = I18n.t('importOverLimit', { count: ready.length, n: gate.limit });
         return;
       }
-      if (errors.length && !await UI.confirm(I18n.t('importSkipConfirm', { n: cards.length, e: errors.length }), I18n.t('import'))) return;
       const btn = o.querySelector('#bulkGo');
       btn.disabled = true; btn.textContent = I18n.t('importing');
       try {
-        const created = await withBusy(() => Store.createCardsBulk(id, cards));
+        const created = await withBusy(() => Store.createCardsBulk(id, ready));
         D = Store.get();
         o.close();
         route();
         afterBulkImport(created || []);
       } catch (ex) {
         err.textContent = Store.errMsg(ex);
-        btn.disabled = false; btn.textContent = I18n.t('import');
+        btn.disabled = false; btn.textContent = I18n.t('importNCards', { n: ready.length });
       }
     };
+    refresh();
     ta.focus();
   },
   editCard(id) {
@@ -2830,13 +3103,6 @@ async function startGuest() {
   Store.enterGuest();
   location.hash = '#/';
   await bootApp();
-  try {
-    if (!D.decks.length) {
-      await Store.seedSamples();
-      D = Store.get();
-      route();
-    }
-  } catch (_) {}
 }
 
 function route() {
@@ -2866,6 +3132,15 @@ async function bootApp() {
   V().innerHTML = `<p class="muted">${I18n.t('loadingDecks')}</p>`;
   try {
     D = await Store.load();
+    if (Store.isGuest()) {
+      if (!D.decks.length && !Store.hasPersistedGuestData()) {
+        await Store.seedSamples();
+        D = Store.get();
+      }
+      Store.fixGuestSampleJaReadings();
+      Store.applyGuestJaReadingMoves();
+      Store.persistGuestData();
+    }
     if (!Store.isGuest()) {
       try {
         const mig = await Store.migratePendingGuestData();
@@ -2892,6 +3167,7 @@ async function bootApp() {
       location.hash = '#/';
     }
     route();
+    armNav();
   } catch (e) {
     V().innerHTML = `<div class="empty"><h2>${I18n.t('loadFail')}</h2><p class="muted">${esc(Store.errMsg(e))}</p>
       <p class="muted">${I18n.t('runSchemaHint')}</p>
@@ -2928,13 +3204,40 @@ async function start() {
     else {
       updateAuthUI();
       authScreen(location.hash === '#/signup' ? 'signup' : 'login');
+      armNav();
     }
   } catch (e) {
     V().innerHTML = `<div class="empty"><h2>Config error</h2><p class="muted">${esc(Store.errMsg(e))}</p></div>`;
   }
 }
 
-addEventListener('hashchange', () => { route(); scrollTo(0, 0); });
+addEventListener('scroll', () => {
+  if (navArmed) scrollByHash.set(location.hash || '#/', window.scrollY);
+}, { passive: true });
+addEventListener('hashchange', () => {
+  const prevHash = lastNavHash;
+  if (navArmed) scrollByHash.set(prevHash, window.scrollY);
+  const stamped = history.state && typeof history.state.mvDepth === 'number';
+  const traversal = navArmed && stamped;
+  lastNavHash = location.hash || '#/';
+  if (navArmed) {
+    if (traversal) navDepth = history.state.mvDepth;
+    else {
+      navDepth += 1;
+      try { history.replaceState({ mvDepth: navDepth }, '', location.href); } catch (_) {}
+    }
+  }
+  statsActivityOpen = false;
+  route();
+  if (traversal) {
+    const y = scrollByHash.get(lastNavHash) || 0;
+    restoreScrollY = y;
+    requestAnimationFrame(() => {
+      scrollTo(0, restoreScrollY || 0);
+      restoreScrollY = null;
+    });
+  } else scrollTo(0, 0);
+});
 addEventListener('keydown', e => keyHandler && keyHandler(e));
 addEventListener('beforeunload', e => {
   if (Store.isGuest() && Store.hasGuestData()) {
@@ -2943,6 +3246,12 @@ addEventListener('beforeunload', e => {
   }
 });
 document.addEventListener('click', e => {
+  const back = e.target.closest('[data-app-back]');
+  if (back) {
+    e.preventDefault();
+    goAppBack();
+    return;
+  }
   const more = e.target.closest('[data-menu]');
   if (more) {
     e.preventDefault();
@@ -2973,6 +3282,10 @@ $('#importCardsFile').onchange = e => {
     if (!ta) return UI.toast(I18n.t('openImportFirst'), 'err');
     ta.value = String(r.result || '');
     ta.dispatchEvent(new Event('input'));
+    const pasteTab = document.querySelector('[data-import-tab="paste"]');
+    if (pasteTab) pasteTab.click();
+    const nameEl = document.querySelector('#bulkFileName');
+    if (nameEl) nameEl.textContent = f.name;
     UI.toast(I18n.t('loadedFile', { name: f.name }));
   };
   r.readAsText(f);

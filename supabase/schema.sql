@@ -72,11 +72,22 @@ create index if not exists cards_deck_idx on public.cards (deck_id);
 create index if not exists history_user_idx on public.learning_history (user_id);
 create index if not exists history_deck_idx on public.learning_history (deck_id);
 
+-- One row per flashcard view. Needed to count 10 different cards in a local day.
+create table if not exists public.study_log (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users (id) on delete cascade,
+  card_id uuid not null references public.cards (id) on delete cascade,
+  studied_at timestamptz not null default now()
+);
+create index if not exists study_log_user_studied_idx on public.study_log (user_id, studied_at);
+create index if not exists study_log_card_idx on public.study_log (card_id);
+
 -- ---------- Row Level Security ----------
 alter table public.decks enable row level security;
 alter table public.cards enable row level security;
 alter table public.card_progress enable row level security;
 alter table public.learning_history enable row level security;
+alter table public.study_log enable row level security;
 
 -- Decks: owner full access; anyone logged-in can read public decks
 drop policy if exists "decks_select" on public.decks;
@@ -170,12 +181,34 @@ drop policy if exists "history_delete" on public.learning_history;
 create policy "history_delete" on public.learning_history for delete to authenticated
   using (user_id = auth.uid());
 
+drop policy if exists "study_log_select" on public.study_log;
+create policy "study_log_select" on public.study_log for select to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists "study_log_insert" on public.study_log;
+create policy "study_log_insert" on public.study_log for insert to authenticated
+  with check (
+    user_id = auth.uid()
+    and exists (
+      select 1
+      from public.cards c
+      join public.decks d on d.id = c.deck_id
+      where c.id = card_id
+        and (d.owner_id = auth.uid() or d.visibility = 'public')
+    )
+  );
+
+drop policy if exists "study_log_delete" on public.study_log;
+create policy "study_log_delete" on public.study_log for delete to authenticated
+  using (user_id = auth.uid());
+
 -- Table privileges (RLS still controls which rows)
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on table public.decks to authenticated;
 grant select, insert, update, delete on table public.cards to authenticated;
 grant select, insert, update, delete on table public.card_progress to authenticated;
 grant select, insert, update, delete on table public.learning_history to authenticated;
+grant select, insert, delete on table public.study_log to authenticated;
 
 -- Japanese examples. Also run supabase/jmdict-examples-migration.sql on existing projects.
 alter table public.cards add column if not exists example_translation_ai boolean not null default false;
