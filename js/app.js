@@ -2127,6 +2127,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
             <div class="mini-face front on" lang="${htmlLang}">
               <small>${esc(I18n.t('termLabel'))}</small>
               <strong id="pvTerm">—</strong>
+              <img id="pvImage" class="face-img" alt="" hidden>
               <span id="pvReading" class="muted"></span>
             </div>
             <div class="mini-face back" lang="${htmlLang}">
@@ -2134,7 +2135,6 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
               <strong id="pvMeaning" lang="vi">—</strong>
               <span id="pvTermEn" class="term-en"></span>
               <span id="pvPos"></span>
-              <img id="pvImage" class="face-img" alt="" hidden>
               <p id="pvExample" class="ex muted"></p>
             </div>
           </div>

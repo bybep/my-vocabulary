@@ -2430,6 +2430,7 @@ code {
   .study-hint { display: none; }
   .study-progress .bar { height: 6px; }
   .face { padding: 12px 10px; }
+  .flip .face.front .face-img { max-height: min(140px, 32dvh); }
   .q { padding: 12px 10px; }
   .mark-btn { min-height: 44px; font-size: 14px; }
   .flip-cue { margin-top: 8px !important; font-size: 12px; }
@@ -2506,6 +2507,26 @@ code {
   height: auto;
   object-fit: contain;
   margin: 8px auto;
+}
+.flip .face.front .face-img {
+  max-height: min(220px, 36dvh);
+  max-width: 100%;
+  width: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  align-self: center;
+}
+.mini-face {
+  overflow: hidden;
+}
+.mini-face .face-img {
+  max-height: min(108px, 42%);
+  max-width: 100%;
+  margin: 8px auto 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
 }
 .meaning-with-img {
   display: flex;
