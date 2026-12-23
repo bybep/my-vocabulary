@@ -62,12 +62,16 @@ const Store = (() => {
   }
 
   function exitGuest() {
+    const leavingGuest = guestMode || !!user?.isGuest;
     guestMode = false;
     if (user?.isGuest) user = null;
-    data = { decks: [], cards: [], history: [], studyLog: [] };
     try { sessionStorage.removeItem(GUEST_KEY); } catch (_) {}
-    try { sessionStorage.removeItem(GUEST_DATA_KEY); } catch (_) {}
     try { localStorage.removeItem('myVocabulary.guestStreak'); } catch (_) {}
+    // A signed-in token refresh also reports a session. Only a real guest exit
+    // may clear decks; otherwise bulk import reopens a deck that is no longer in memory.
+    if (!leavingGuest) return;
+    data = { decks: [], cards: [], history: [], studyLog: [] };
+    try { sessionStorage.removeItem(GUEST_DATA_KEY); } catch (_) {}
     let keepImages = false;
     try { keepImages = !!sessionStorage.getItem(GUEST_PENDING_KEY); } catch (_) {}
     if (!keepImages && typeof CardImages !== 'undefined') CardImages.idbClear();
@@ -882,7 +886,7 @@ const Store = (() => {
   function onAuthChange(cb) {
     if (!sb) initClient();
     return sb.auth.onAuthStateChange((_event, session) => {
-      if (session?.user) exitGuest();
+      if (session?.user && (guestMode || user?.isGuest)) exitGuest();
       user = session?.user || (isGuest() ? user : null);
       cb(session);
     });
