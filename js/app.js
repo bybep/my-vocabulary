@@ -158,6 +158,52 @@ function dictLookupHtml(term, lang) {
 function cardHasImage(c) {
   return !!(c && (c.imagePath || c.imageLocal));
 }
+function waitForImgEl(img, url) {
+  return new Promise((resolve, reject) => {
+    if (!img || !url) { reject(Object.assign(new Error('show_failed'), { code: 'show_failed' })); return; }
+    const done = () => { img.onload = null; img.onerror = null; resolve(url); };
+    img.onload = done;
+    img.onerror = () => { img.onload = null; img.onerror = null; reject(Object.assign(new Error('show_failed'), { code: 'show_failed' })); };
+    img.hidden = false;
+    img.src = url;
+    if (img.complete && img.naturalWidth) done();
+  });
+}
+async function showSavedCardImage(card) {
+  const url = await CardImages.resolveUrl(card);
+  if (!url) throw Object.assign(new Error('show_failed'), { code: 'show_failed' });
+  await CardImages.waitForUrl(url);
+  const slot = document.querySelector(`[data-add-image="${card.id}"]`);
+  if (slot) {
+    let img = slot.matches('img') ? slot : slot.querySelector('img');
+    if (!img) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'card-thumb-btn';
+      btn.dataset.addImage = card.id;
+      btn.setAttribute('aria-label', I18n.t('pickImage'));
+      img = document.createElement('img');
+      img.className = 'card-thumb';
+      img.alt = '';
+      img.dataset.cardImage = card.id;
+      btn.append(img);
+      slot.replaceWith(btn);
+      btn.onclick = slot.onclick;
+    }
+    img.dataset.imagePath = card.imagePath || '';
+    await waitForImgEl(img, url);
+  }
+  const formPreview = document.querySelector('#cardImagePreview');
+  if (formPreview) await waitForImgEl(formPreview, url);
+  return url;
+}
+async function commitCardImage(card, packed) {
+  const saved = await CardImages.saveForCard(card, packed);
+  D = Store.get();
+  const fresh = cardById(saved.id) || saved;
+  await showSavedCardImage(fresh);
+  return fresh;
+}
 function packCardFields(v) {
   const term = String(v.term || v.front || '').trim();
   const meaningVi = String(v.meaningVi || '').trim();
@@ -875,21 +921,34 @@ function deckDetail(id) {
       e.stopPropagation();
       const card = cardById(btn.dataset.addImage);
       if (!card) return;
-      const currentUrl = cardHasImage(card) ? await CardImages.resolveUrl(card) : '';
+      let currentUrl = '';
+      if (cardHasImage(card)) {
+        try { currentUrl = await CardImages.resolveUrl(card); } catch (_) { currentUrl = ''; }
+      }
       const pick = await ImagePicker.open({
         term: cardView(card).term,
         lang: deckLangCode(deck),
         currentUrl,
-        allowSkip: true
+        allowSkip: true,
+        commit: packed => commitCardImage(card, packed)
       });
       if (!pick || pick.action === 'skip') return;
-      try {
-        if (pick.action === 'clear') await withBusy(() => CardImages.saveForCard(card, null));
-        else if (pick.action === 'set' && pick.packed) await withBusy(() => CardImages.saveForCard(card, pick.packed));
-        else return;
-        D = Store.get();
-        render();
-      } catch (ex) { UI.toast(Store.errMsg(ex), 'err'); }
+      if (pick.action === 'clear') {
+        try {
+          await CardImages.saveForCard(card, null);
+          D = Store.get();
+          const slot = document.querySelector(`[data-add-image="${card.id}"]`);
+          if (slot) {
+            const add = document.createElement('button');
+            add.type = 'button';
+            add.className = 'add-img-slot';
+            add.dataset.addImage = card.id;
+            add.textContent = I18n.t('addImageSlot');
+            slot.replaceWith(add);
+            add.onclick = btn.onclick;
+          }
+        } catch (ex) { UI.toast(Store.errMsg(ex), 'err'); }
+      }
     });
     CardImages.hydrate($('#cardList') || V());
   };
@@ -2326,6 +2385,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     pendingPacked = null;
     pendingImageAction = '';
     pendingImageKey = '';
+    revokePendingPreview();
     pendingPreviewUrl = '';
     syncImagePreview();
     setCtrlValue(noteIn, '');
@@ -2357,6 +2417,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     } else if (!editing) clearDraft();
     closing = true;
     document.removeEventListener('keydown', onKey, true);
+    revokePendingPreview();
     o.close();
   }
 
@@ -2376,18 +2437,25 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
         await Store.updateCard(cardId, packed);
         D = Store.get();
         const saved = cardById(cardId);
-        if (pendingImageAction === 'set' && pendingPacked) await CardImages.saveForCard(saved, pendingPacked);
-        else if (pendingImageAction === 'clear') await CardImages.saveForCard(saved, null);
+        if (pendingImageAction === 'set' && pendingPacked) {
+          await CardImages.saveForCard(saved, pendingPacked);
+          try { await showSavedCardImage(cardById(cardId) || saved); } catch (_) {}
+        } else if (pendingImageAction === 'clear') await CardImages.saveForCard(saved, null);
         D = Store.get();
         clearDraft();
         UI.toast(I18n.t('cardUpdated'));
         closing = true;
         document.removeEventListener('keydown', onKey, true);
+        revokePendingPreview();
         o.close();
         route();
       } else {
         const created = await Store.createCard(deckId, packed);
-        if (pendingImageAction === 'set' && pendingPacked) await CardImages.saveForCard(created, pendingPacked);
+        if (pendingImageAction === 'set' && pendingPacked) {
+          await CardImages.saveForCard(created, pendingPacked);
+          D = Store.get();
+          try { await showSavedCardImage(cardById(created.id) || created); } catch (_) {}
+        }
         D = Store.get();
         clearDraft();
         UI.toast(I18n.t('cardAddedNamed', { term: packed.term }));
@@ -2397,6 +2465,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
         } else {
           closing = true;
           document.removeEventListener('keydown', onKey, true);
+          revokePendingPreview();
           o.close();
           route();
         }
@@ -2620,6 +2689,10 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     };
   });
 
+  function revokePendingPreview() {
+    if (pendingPreviewUrl && pendingPreviewUrl.startsWith('blob:')) URL.revokeObjectURL(pendingPreviewUrl);
+  }
+
   function syncImagePreview() {
     const img = o.querySelector('#cardImagePreview');
     const clearBtn = o.querySelector('#clearCardImage');
@@ -2667,14 +2740,25 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
       term: termIn.value.trim(),
       lang,
       currentUrl: pendingPreviewUrl,
-      allowSkip: true
+      allowSkip: true,
+      commit: editing ? (packed => commitCardImage(cardById(cardId) || existing, packed)) : null
     });
     if (!pick || pick.action === 'skip') return;
     if (pick.action === 'clear') {
       pendingPacked = null;
       pendingImageAction = 'clear';
       pendingImageKey = 'clear';
+      revokePendingPreview();
       pendingPreviewUrl = '';
+      syncImagePreview();
+      updateSaveState();
+      return;
+    }
+    if (editing) {
+      pendingPacked = null;
+      pendingImageAction = '';
+      pendingImageKey = 'keep';
+      pendingPreviewUrl = document.querySelector('#cardImagePreview')?.src || pick.packed.previewUrl || '';
       syncImagePreview();
       updateSaveState();
       return;
@@ -2682,6 +2766,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     pendingPacked = pick.packed;
     pendingImageAction = 'set';
     pendingImageKey = 'set:' + (pick.packed.pixabayId || 'local');
+    if (pendingPreviewUrl !== pick.packed.previewUrl) revokePendingPreview();
     pendingPreviewUrl = pick.packed.previewUrl || URL.createObjectURL(pick.packed.blob);
     syncImagePreview();
     updateSaveState();
@@ -2690,6 +2775,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     pendingPacked = null;
     pendingImageAction = 'clear';
     pendingImageKey = 'clear';
+    revokePendingPreview();
     pendingPreviewUrl = '';
     syncImagePreview();
     updateSaveState();
@@ -2758,7 +2844,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
       if (!url || pendingImageAction) return;
       pendingPreviewUrl = url;
       syncImagePreview();
-    });
+    }).catch(() => {});
   }
   setTimeout(() => termIn.focus(), 30);
 }
@@ -2812,10 +2898,11 @@ async function runBulkImageQueue(cards) {
         const pick = await ImagePicker.open({
           term: cardView(card).term,
           lang: deckLangCode(deck),
-          allowSkip: true
+          allowSkip: true,
+          commit: packed => commitCardImage(card, packed)
         });
-        if (pick?.action === 'set' && pick.packed) {
-          try { await CardImages.saveForCard(card, pick.packed); D = Store.get(); }
+        if (pick?.action === 'clear') {
+          try { await CardImages.saveForCard(card, null); D = Store.get(); }
           catch (ex) { UI.toast(Store.errMsg(ex), 'err'); }
         }
         o.close();

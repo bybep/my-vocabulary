@@ -84,49 +84,115 @@ const CardImages = (() => {
     return new Promise(resolve => canvas.toBlob(b => resolve(b), type, quality));
   }
 
+  function imageError(code, message) {
+    const err = new Error(message || code);
+    err.code = code;
+    return err;
+  }
+
+  function isHeic(file) {
+    const type = String(file?.type || '');
+    const name = String(file?.name || '');
+    return /image\/hei[cf]/i.test(type) || /\.hei[cf]$/i.test(name);
+  }
+
+  function looksLikeImage(file) {
+    const type = String(file?.type || '');
+    const name = String(file?.name || '');
+    if (type) return type.startsWith('image/');
+    return /\.(jpe?g|png|webp|gif|bmp|hei[cf])$/i.test(name);
+  }
+
   async function loadBitmap(src) {
-    if (src instanceof Blob) {
-      if (window.createImageBitmap) return createImageBitmap(src);
-      const url = URL.createObjectURL(src);
-      try {
-        const img = new Image();
-        img.src = url;
-        await img.decode();
-        return img;
-      } finally { URL.revokeObjectURL(url); }
+    if (!(src instanceof Blob)) throw imageError('not_image');
+    try {
+      if (window.createImageBitmap) return await createImageBitmap(src);
+    } catch (_) { /* fall through to HTML image decode */ }
+    const url = URL.createObjectURL(src);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      return img;
+    } catch (_) {
+      throw imageError(isHeic(src) ? 'heic_unsupported' : 'not_image');
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  async function encodeWithinLimit(canvas, mime, ext) {
+    let quality = 0.82;
+    let out = await canvasToBlob(canvas, mime, quality);
+    while (out && out.size > MAX_BYTES && quality > 0.4) {
+      quality -= 0.1;
+      const next = await canvasToBlob(canvas, mime, quality);
+      if (next) out = next;
     }
-    throw new Error('bad_image');
+    return out;
   }
 
   async function compress(blob) {
+    if (blob instanceof Blob && blob.size && !looksLikeImage(blob) && !isHeic(blob)) {
+      throw imageError('not_image');
+    }
     const bmp = await loadBitmap(blob);
     const w = bmp.width || bmp.naturalWidth;
     const h = bmp.height || bmp.naturalHeight;
-    const scale = Math.min(1, MAX_SIDE / Math.max(w, h, 1));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(w * scale));
-    canvas.height = Math.max(1, Math.round(h * scale));
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    if (!w || !h) {
+      if (bmp.close) bmp.close();
+      throw imageError(isHeic(blob) ? 'heic_unsupported' : 'not_image');
+    }
+    let side = MAX_SIDE;
+    let packed = null;
+    while (side >= 120) {
+      const scale = Math.min(1, side / Math.max(w, h, 1));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      let out = await encodeWithinLimit(canvas, 'image/webp', 'webp');
+      let mime = 'image/webp';
+      let ext = 'webp';
+      if (!out || out.type !== 'image/webp') {
+        out = await encodeWithinLimit(canvas, 'image/jpeg', 'jpg');
+        mime = 'image/jpeg';
+        ext = 'jpg';
+      }
+      if (out && out.size <= MAX_BYTES) {
+        packed = { blob: out, mime, ext };
+        break;
+      }
+      side = Math.round(side * 0.8);
+    }
     if (bmp.close) bmp.close();
+    if (!packed) throw imageError('image_too_large');
+    return packed;
+  }
 
-    let out = await canvasToBlob(canvas, 'image/webp', 0.7);
-    let mime = 'image/webp';
-    let ext = 'webp';
-    if (!out || out.type !== 'image/webp') {
-      out = await canvasToBlob(canvas, 'image/jpeg', 0.7);
-      mime = 'image/jpeg';
-      ext = 'jpg';
+  async function prepareLocalFile(file) {
+    if (!file) throw imageError('not_image');
+    if (!looksLikeImage(file)) throw imageError('not_image');
+    try {
+      return await compress(file);
+    } catch (err) {
+      if (err?.code) throw err;
+      throw imageError(isHeic(file) ? 'heic_unsupported' : 'not_image');
     }
-    let q = 0.62;
-    while (out && out.size > MAX_BYTES && q >= 0.4) {
-      const next = await canvasToBlob(canvas, mime, q);
-      if (next) out = next;
-      q -= 0.08;
-    }
-    if (!out) throw new Error('compress_failed');
-    if (out.size > MAX_BYTES) throw new Error('image_too_large');
-    return { blob: out, mime, ext };
+  }
+
+  function waitForUrl(url) {
+    return new Promise((resolve, reject) => {
+      if (!url) { reject(imageError('show_failed')); return; }
+      const img = new Image();
+      const timer = setTimeout(() => {
+        img.onload = null;
+        img.onerror = null;
+        reject(imageError('show_failed'));
+      }, 12000);
+      img.onload = () => { clearTimeout(timer); resolve(url); };
+      img.onerror = () => { clearTimeout(timer); reject(imageError('show_failed')); };
+      img.src = url;
+    });
   }
 
   async function fetchFunctionBlob(path, { method = 'GET', body } = {}) {
@@ -207,14 +273,17 @@ const CardImages = (() => {
     if (Store.isGuest()) {
       if (!packed) {
         await idbDel(card.id);
+        const cleared = await Store.updateCard(card.id, { ...cardToFields(card), imagePath: '', imageLocal: false });
         card.imagePath = '';
         card.imageLocal = false;
-        return card;
+        return cleared || card;
       }
+      if (!packed.blob || packed.blob.size > MAX_BYTES) throw imageError('image_too_large');
       await idbPut(card.id, packed);
+      const stored = await Store.updateCard(card.id, { ...cardToFields(card), imagePath: '', imageLocal: true });
       card.imagePath = '';
       card.imageLocal = true;
-      return card;
+      return stored || card;
     }
     const user = Store.getUser();
     if (!user) throw new Error('not_signed_in');
@@ -225,7 +294,12 @@ const CardImages = (() => {
       return Store.get().cards.find(c => c.id === card.id) || card;
     }
     const path = storagePath({ userId: user.id, pixabayId: packed.pixabayId, ext: packed.ext });
-    await Store.uploadCardImage(path, packed.blob, packed.mime);
+    if (!path.startsWith(user.id + '/') || path.slice(user.id.length + 1).includes('/')) {
+      throw imageError('bad_path');
+    }
+    if (!packed.blob || packed.blob.size > MAX_BYTES) throw imageError('image_too_large');
+    const mime = packed.mime === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
+    await Store.uploadCardImage(path, packed.blob, mime);
     await Store.updateCard(card.id, { ...cardToFields(card), imagePath: path });
     if (prev && prev !== path) await Store.deleteImageIfUnused(prev);
     return Store.get().cards.find(c => c.id === card.id) || card;
@@ -264,7 +338,20 @@ const CardImages = (() => {
       blobUrls.set(card.id, u);
       return u;
     }
-    return publicUrl(card.imagePath);
+    const pub = publicUrl(card.imagePath);
+    try {
+      await waitForUrl(pub);
+      return pub;
+    } catch (_) {
+      if (typeof Store.signedCardImageUrl === 'function') {
+        const signed = await Store.signedCardImageUrl(card.imagePath);
+        if (signed) {
+          await waitForUrl(signed);
+          return signed;
+        }
+      }
+      throw imageError('show_failed');
+    }
   }
 
   async function hydrate(root = document) {
@@ -272,7 +359,9 @@ const CardImages = (() => {
     for (const el of nodes) {
       const id = el.getAttribute('data-card-image');
       const card = (typeof D !== 'undefined' && D.cards) ? D.cards.find(c => c.id === id) : null;
-      const url = await resolveUrl(card || { id, imagePath: el.getAttribute('data-image-path') || '' });
+      let url = '';
+      try { url = await resolveUrl(card || { id, imagePath: el.getAttribute('data-image-path') || '' }); }
+      catch (_) { url = ''; }
       if (el.tagName === 'IMG') {
         if (url) { el.src = url; el.hidden = false; }
         else el.hidden = true;
@@ -287,7 +376,7 @@ const CardImages = (() => {
   }
 
   return {
-    compress, searchPixabay, downloadPixabay, saveForCard, resolveUrl, hydrate,
-    publicUrl, guestRecord, idbDel, idbClear, cardToFields
+    compress, prepareLocalFile, waitForUrl, searchPixabay, downloadPixabay, saveForCard, resolveUrl, hydrate,
+    publicUrl, guestRecord, idbDel, idbClear, cardToFields, isHeic, looksLikeImage
   };
 })();

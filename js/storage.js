@@ -668,13 +668,33 @@ const Store = (() => {
   async function uploadCardImage(path, blob, mime) {
     if (isGuest()) guestBlocked();
     if (!sb) initClient();
+    const uid_ = user?.id || '';
+    if (!uid_ || !String(path || '').startsWith(uid_ + '/')) {
+      const err = new Error('bad_path');
+      err.code = 'bad_path';
+      throw err;
+    }
+    if (!blob || blob.size > 102400) {
+      const err = new Error('image_too_large');
+      err.code = 'image_too_large';
+      throw err;
+    }
+    const contentType = mime === 'image/jpeg' || blob?.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
     const { error } = await sb.storage.from('card-images').upload(path, blob, {
       upsert: true,
-      contentType: mime || blob.type || 'image/webp',
+      contentType,
       cacheControl: '31536000'
     });
     if (error) throw error;
     return path;
+  }
+
+  async function signedCardImageUrl(path) {
+    if (!path || isGuest()) return '';
+    if (!sb) initClient();
+    const { data: signed, error } = await sb.storage.from('card-images').createSignedUrl(path, 3600);
+    if (error) return '';
+    return signed?.signedUrl || '';
   }
 
   async function deleteImageIfUnused(path) {
@@ -1072,7 +1092,7 @@ const Store = (() => {
     guestJaReadingMoves, applyGuestJaReadingMoves, fixGuestSampleJaReadings,
     createDeck, updateDeck, removeDeck, createCard, createCardsBulk, updateCard, removeCard,
     upsertProgress, recordStudy, addHistory, updateHistory, seedSamples,
-    uploadCardImage, deleteImageIfUnused,
+    uploadCardImage, signedCardImageUrl, deleteImageIfUnused,
     getSession, signUp, signIn, resetPassword, signOut, onAuthChange, setPersistPreference,
     getProfile, updateProfile, updateAppearance, uploadAvatar, changePassword, deleteAccount,
     exportJSON, uid, now, errMsg, onError: null
