@@ -57,9 +57,10 @@ const ProfilePage = (() => {
         <div class="avatar-row">
           ${avatarHtml(p.avatarUrl, p.fullName || p.username)}
           <div>
-            <button type="button" class="btn ghost" id="pickAvatar">${t('uploadAvatar')}</button>
+            <label class="btn ghost image-file-btn" id="pickAvatar">${t('uploadAvatar')}
+              <input type="file" id="avatarFile" class="image-file-input" accept="image/*" aria-label="${t('uploadAvatar')}">
+            </label>
             <p class="muted"><small>${t('avatarHint')}</small></p>
-            <input type="file" id="avatarFile" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
           </div>
         </div>
         <div class="form-grid">
@@ -247,9 +248,7 @@ const ProfilePage = (() => {
       };
     }
 
-    const pickAvatar = document.querySelector('#pickAvatar');
     const avatarFile = document.querySelector('#avatarFile');
-    if (pickAvatar) pickAvatar.onclick = () => avatarFile?.click();
     if (avatarFile) avatarFile.onchange = e => {
       const file = e.target.files[0];
       e.target.value = '';

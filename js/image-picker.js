@@ -34,8 +34,8 @@ const ImagePicker = (() => {
           <div class="image-picker-grid" id="imgGrid" hidden></div>
           <p class="pixabay-credit muted" id="imgCredit" hidden>${UI.esc(t('pixabayCredit'))}</p>
           <div class="row image-picker-file">
-            <label class="btn outline sm">${UI.esc(t('imageUpload'))}
-              <input type="file" id="imgFile" accept="image/jpeg,image/png,image/webp,image/gif,image/*" hidden>
+            <label class="btn outline sm image-file-btn">${UI.esc(t('imageUpload'))}
+              <input type="file" id="imgFile" class="image-file-input" accept="image/*" aria-label="${UI.esc(t('imageUpload'))}">
             </label>
           </div>
           <div class="image-picker-current" id="imgCurrent" ${currentUrl ? '' : 'hidden'}>
@@ -200,7 +200,6 @@ const ImagePicker = (() => {
       kw.addEventListener('keydown', e => {
         if (e.key === 'Enter') { e.preventDefault(); runSearch(); }
       });
-      fileInput.addEventListener('click', () => { fileInput.value = ''; });
       fileInput.onchange = async e => {
         const file = e.target.files?.[0];
         e.target.value = '';
@@ -208,7 +207,6 @@ const ImagePicker = (() => {
       };
       anotherBtn.onclick = () => {
         if (saving) return;
-        fileInput.value = '';
         fileInput.click();
       };
       saveBtn.onclick = () => savePending();
@@ -216,7 +214,12 @@ const ImagePicker = (() => {
       cancelBtn.onclick = () => { if (!saving) finish({ action: 'skip' }); };
       skipBtn.onclick = () => { if (!saving) finish({ action: 'skip' }); };
       o.querySelector('#imgClear').onclick = () => { if (!saving) finish({ action: 'clear' }); };
-      o.onclick = e => { if (e.target === o && !saving) finish({ action: 'skip' }); };
+      let overlayPointer = false;
+      o.addEventListener('pointerdown', e => { overlayPointer = e.target === o; });
+      o.onclick = e => {
+        if (e.target === o && overlayPointer && !saving) finish({ action: 'skip' });
+        overlayPointer = false;
+      };
     });
   }
 
