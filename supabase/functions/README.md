@@ -19,6 +19,7 @@ npx supabase functions deploy pixabay-image --project-ref tivtyjnxzbzrqqvhnnjo -
 npx supabase functions deploy tatoeba-search --project-ref tivtyjnxzbzrqqvhnnjo --yes
 npx supabase functions deploy example-search --project-ref tivtyjnxzbzrqqvhnnjo --yes
 npx supabase functions deploy example-ai --project-ref tivtyjnxzbzrqqvhnnjo --yes
+npx supabase functions deploy password-reset --project-ref tivtyjnxzbzrqqvhnnjo --yes
 ```
 
 Pixabay key:
@@ -37,6 +38,7 @@ Also run:
 
 - `supabase/card-media-migration.sql`
 - `supabase/jmdict-examples-migration.sql`
+- `supabase/password-reset-migration.sql`
 - `node scripts/import-jmdict-examples.mjs` with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`
 
 Re-import JMdict at least once a month.

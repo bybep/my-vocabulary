@@ -1738,6 +1738,29 @@ th {
 
 /* Auth */
 .auth { max-width: 440px; margin: 40px auto; padding: 0 12px; }
+.auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0 0 18px;
+}
+.auth-brand-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.auth-brand strong {
+  font-size: 20px;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+}
+.auth .welcome { margin-bottom: 14px; }
+.auth .welcome h1 { margin: 0 0 6px; }
 .auth-card .field { margin: 12px 0; }
 .auth-card .field > label {
   display: block;
@@ -2547,6 +2570,17 @@ code {
   font-weight: 700;
   cursor: pointer;
 }
+.image-picker .input-with-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.image-picker .input-with-btn input {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+.image-picker .input-with-btn .btn { flex: 0 0 auto; }
 .image-picker-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2567,6 +2601,12 @@ code {
   position: relative;
   overflow: hidden;
 }
+.modal .image-file-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+}
 .image-file-input {
   position: absolute;
   inset: 0;
@@ -2577,6 +2617,25 @@ code {
   opacity: 0;
   cursor: pointer;
   font-size: 16px;
+}
+.modal .image-file-btn > .image-file-input { margin: 0; }
+.image-picker-file {
+  justify-content: flex-start;
+  align-items: center;
+}
+.image-paste-zone {
+  margin-top: 8px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--surface-secondary);
+  color: var(--text-secondary);
+  outline: none;
+}
+.image-paste-zone:focus {
+  border-color: var(--border-focus);
+  color: var(--text-primary);
 }
 .image-picker-current img,
 .image-picker-preview img { max-height: 180px; max-width: 100%; border-radius: 10px; margin-top: 8px; object-fit: contain; }

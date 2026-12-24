@@ -9,6 +9,7 @@ const Store = (() => {
   let profileFresh = false;
   let profileInflight = null;
   const PERSIST_KEY = 'myVocabulary.persistAuth';
+  const RECOVERY_KEY = 'myVocabulary.passwordRecovery';
   const PROFILE_CACHE_KEY = 'myVocabulary.profile';
   const APP_CACHE_KEY = 'myVocabulary.appCache';
   const GUEST_KEY = 'myVocabulary.guest';
@@ -229,13 +230,49 @@ const Store = (() => {
 
   // Remember me ON  → localStorage (survives closing browser)
   // Remember me OFF → sessionStorage (gone when tab/window closes; Incognito always empty)
+  // PKCE code-verifier always stays in localStorage so an email link opened in a new tab can finish.
+  function isVerifierKey(key) {
+    return String(key || '').includes('code-verifier');
+  }
+
   function authStorage() {
     const store = wantPersist() ? localStorage : sessionStorage;
     return {
-      getItem: key => store.getItem(key),
-      setItem: (key, value) => store.setItem(key, value),
-      removeItem: key => store.removeItem(key)
+      getItem: key => {
+        if (isVerifierKey(key)) return localStorage.getItem(key) ?? store.getItem(key);
+        return store.getItem(key);
+      },
+      setItem: (key, value) => {
+        store.setItem(key, value);
+        if (isVerifierKey(key)) localStorage.setItem(key, value);
+      },
+      removeItem: key => {
+        store.removeItem(key);
+        if (isVerifierKey(key)) localStorage.removeItem(key);
+      }
     };
+  }
+
+  let recoveryListenerBound = false;
+
+  function markPasswordRecovery() {
+    try { localStorage.setItem(RECOVERY_KEY, '1'); } catch (_) {}
+  }
+
+  function isPasswordRecovery() {
+    try { return localStorage.getItem(RECOVERY_KEY) === '1'; } catch (_) { return false; }
+  }
+
+  function clearPasswordRecovery() {
+    try { localStorage.removeItem(RECOVERY_KEY); } catch (_) {}
+  }
+
+  function bindRecoveryListener() {
+    if (!sb || recoveryListenerBound) return;
+    recoveryListenerBound = true;
+    sb.auth.onAuthStateChange(event => {
+      if (event === 'PASSWORD_RECOVERY') markPasswordRecovery();
+    });
   }
 
   function initClient(force = false) {
@@ -251,6 +288,7 @@ const Store = (() => {
         flowType: 'pkce'
       }
     });
+    bindRecoveryListener();
     return sb;
   }
 
@@ -260,7 +298,40 @@ const Store = (() => {
     if (!remember) clearAuthKeys(localStorage);
     else clearAuthKeys(sessionStorage);
     sb = null;
+    recoveryListenerBound = false;
     initClient(true);
+  }
+
+  function authRedirectParams() {
+    const search = new URLSearchParams(location.search || '');
+    const rawHash = String(location.hash || '').replace(/^#/, '');
+    const hashParams = rawHash.includes('=') ? new URLSearchParams(rawHash) : new URLSearchParams();
+    const get = key => search.get(key) || hashParams.get(key) || '';
+    const error = get('error');
+    const errorCode = get('error_code');
+    const recovery = search.get('recovery') === '1' || get('type') === 'recovery';
+    const code = search.get('code') || '';
+    return {
+      recovery,
+      code,
+      error,
+      errorCode,
+      attempted: recovery || !!code || !!error || !!errorCode
+    };
+  }
+
+  function clearAuthRedirectParams() {
+    try {
+      const url = new URL(location.href);
+      ['code', 'recovery', 'type', 'error', 'error_code', 'error_description', 'state'].forEach(key => url.searchParams.delete(key));
+      const hash = String(url.hash || '');
+      if (/error=|error_code=|type=recovery|access_token=|refresh_token=/.test(hash)) url.hash = '';
+      history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch (_) {}
+  }
+
+  function recoveryRedirectTo() {
+    return `${location.origin}/?recovery=1`;
   }
 
   const mapDeck = (r, mine) => {
@@ -952,12 +1023,78 @@ const Store = (() => {
     return res;
   }
 
+  function functionsConfig() {
+    const c = window.APP_CONFIG || {};
+    return { url: String(c.SUPABASE_URL || '').replace(/\/$/, ''), key: c.SUPABASE_ANON_KEY || '' };
+  }
+
+  async function callPasswordReset(body, accessToken) {
+    const { url, key } = functionsConfig();
+    if (!url || !key) throw new Error('Missing Supabase config. Edit js/config.js with your project URL and anon key.');
+    let token = accessToken || key;
+    if (!accessToken && sb) {
+      const { data } = await sb.auth.getSession();
+      if (data?.session?.access_token && body?.action !== 'request') token = data.session.access_token;
+    }
+    const res = await fetch(`${url}/functions/v1/password-reset`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body)
+    });
+    let data = null;
+    try { data = await res.json(); } catch (_) { data = null; }
+    if (res.status === 404) {
+      const err = new Error(typeof I18n !== 'undefined' ? I18n.t('resetNotDeployed') : 'Password reset is not deployed yet.');
+      err.code = 'not_deployed';
+      throw err;
+    }
+    if (!res.ok) {
+      const code = data?.error || 'reset_failed';
+      const fallback = code === 'mail_not_configured' && typeof I18n !== 'undefined'
+        ? I18n.t('resetMailMissing')
+        : (typeof I18n !== 'undefined' ? I18n.t('resetFailed') : 'Could not reset the password.');
+      const err = new Error(fallback);
+      err.code = code;
+      throw err;
+    }
+    return data;
+  }
+
   async function resetPassword(email) {
     if (!sb) initClient();
-    const redirectTo = `${location.origin}${location.pathname || '/'}`.replace(/\/$/, '/') + '#/login';
-    const { data: res, error } = await sb.auth.resetPasswordForEmail(email, { redirectTo });
+    const { error } = await sb.auth.resetPasswordForEmail(String(email || '').trim(), {
+      redirectTo: recoveryRedirectTo()
+    });
     if (error) throw error;
-    return res;
+  }
+
+  async function getPasswordResetState() {
+    if (isGuest() || !user) return null;
+    if (!sb) initClient();
+    const { data, error } = await sb.from('password_reset_tickets').select('expires_at').eq('user_id', user.id).maybeSingle();
+    if (error) {
+      if (/password_reset_tickets|schema cache|does not exist/i.test(error.message || '')) return null;
+      throw error;
+    }
+    if (!data?.expires_at) return null;
+    const expired = new Date(data.expires_at).getTime() <= Date.now();
+    return { mustChange: !expired, expired, expiresAt: data.expires_at };
+  }
+
+  async function completePasswordReset() {
+    if (isGuest() || !user) return null;
+    if (!sb) initClient();
+    return callPasswordReset({ action: 'complete' });
+  }
+
+  async function invalidateExpiredPasswordReset() {
+    if (isGuest() || !user) return null;
+    if (!sb) initClient();
+    return callPasswordReset({ action: 'invalidate' });
   }
 
   async function signOut() {
@@ -968,6 +1105,7 @@ const Store = (() => {
     if (!sb) initClient();
     const { error } = await sb.auth.signOut({ scope: 'local' });
     if (error) throw error;
+    clearPasswordRecovery();
     clearAuthKeys(localStorage);
     clearAuthKeys(sessionStorage);
     user = null;
@@ -1200,6 +1338,7 @@ const Store = (() => {
     const { data: res, error } = await sb.auth.updateUser({ password: newPassword });
     if (error) throw error;
     user = res.user;
+    clearPasswordRecovery();
     return res;
   }
 
@@ -1222,7 +1361,8 @@ const Store = (() => {
     createDeck, updateDeck, removeDeck, createCard, createCardsBulk, updateCard, removeCard,
     upsertProgress, recordStudy, addHistory, updateHistory, seedSamples,
     uploadCardImage, signedCardImageUrl, deleteImageIfUnused,
-    getSession, signUp, signIn, resetPassword, signOut, onAuthChange, setPersistPreference,
+    getSession, signUp, signIn, resetPassword, getPasswordResetState, completePasswordReset, invalidateExpiredPasswordReset, signOut, onAuthChange, setPersistPreference,
+    authRedirectParams, clearAuthRedirectParams, isPasswordRecovery, clearPasswordRecovery, markPasswordRecovery,
     getProfile, peekProfile, peekAppCache, updateProfile, updateAppearance, uploadAvatar, changePassword, deleteAccount,
     exportJSON, uid, now, errMsg, onError: null
   };

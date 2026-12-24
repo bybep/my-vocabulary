@@ -21,3 +21,6 @@ verify_jwt = false
 
 [functions.example-ai]
 verify_jwt = false
+
+[functions.password-reset]
+verify_jwt = false

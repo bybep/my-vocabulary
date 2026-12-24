@@ -1,6 +1,7 @@
 /* Views and actions. Hash routes: #/ #/decks #/deck/:id #/study/:id #/quiz/:id #/stats #/login */
 let D = { decks: [], cards: [], history: [], studyLog: [] };
 let bootReady = true;
+let pendingAuthError = '';
 let currentProfile = null; // cached profile for dashboard / sidebar
 let pendingLearn = null; // { mode, id, pool, dir } when starting study/quiz from deck modal
 const decksView = { scope: 'all', q: '', lang: '' };
@@ -472,15 +473,17 @@ function authScreen(mode = 'login') {
   const isLogin = mode !== 'signup';
   const remembered = localStorage.getItem(REMEMBER_KEY) || '';
   V().innerHTML = `<div class="auth">
+    <div class="auth-brand">
+      <span class="auth-brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8"/><path d="M8 11h6"/></svg>
+      </span>
+      <strong>My Vocabulary</strong>
+    </div>
     <div class="welcome"><div>
-      <h1>${isLogin ? I18n.t('welcomeBack') : I18n.t('createAccount')}</h1>
+      <h1>${isLogin ? I18n.t('logIn') : I18n.t('signUp')}</h1>
       <p class="muted">${isLogin ? I18n.t('signInHint') : I18n.t('joinHint')}</p>
     </div></div>
     <div class="card auth-card">
-      <div class="tabs" role="tablist">
-        <button type="button" class="tab${isLogin ? ' on' : ''}" data-mode="login" role="tab" aria-selected="${isLogin}">${I18n.t('logIn')}</button>
-        <button type="button" class="tab${!isLogin ? ' on' : ''}" data-mode="signup" role="tab" aria-selected="${!isLogin}">${I18n.t('signUp')}</button>
-      </div>
       <form id="authForm" novalidate>
         <div class="field">
           <label for="email">${I18n.t('email')} *</label>
@@ -493,7 +496,7 @@ function authScreen(mode = 'login') {
           <label class="check"><input type="checkbox" name="remember" id="remember"${remembered ? ' checked' : ''}> ${I18n.t('rememberMe')}</label>
           <button type="button" class="linkish" id="forgotBtn">${I18n.t('forgotPassword')}</button>
         </div>` : ''}
-        <p class="err" id="authErr" role="alert"></p>
+        <p class="err" id="authErr" role="alert">${esc(pendingAuthError)}</p>
         <button class="btn" type="submit" id="authSubmit">${isLogin ? I18n.t('logIn') : I18n.t('createAccountBtn')}</button>
         <button type="button" class="btn ghost" id="guestBtn" style="width:100%;margin-top:8px">${I18n.t('tryGuest')}</button>
         <p class="auth-switch muted">${isLogin
@@ -527,6 +530,7 @@ function authScreen(mode = 'login') {
     const confirm = String(fd.get('confirm') || '');
     const remember = !!fd.get('remember');
     const err = $('#authErr');
+    pendingAuthError = '';
     err.textContent = '';
 
     if (!email) { err.textContent = I18n.t('emailRequired'); return; }
@@ -594,6 +598,64 @@ function showForgotPassword(prefill = '') {
     }
   };
   o.querySelector('#resetEmail').focus();
+}
+
+function showRecoveryPasswordScreen() {
+  document.body.classList.add('mode-auth');
+  document.body.classList.remove('mode-learn');
+  V().innerHTML = `<div class="auth">
+    <div class="auth-brand">
+      <span class="auth-brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8"/><path d="M8 11h6"/></svg>
+      </span>
+      <strong>My Vocabulary</strong>
+    </div>
+    <div class="welcome"><div>
+      <h1>${I18n.t('setNewPasswordTitle')}</h1>
+      <p class="muted">${I18n.t('setNewPasswordHint')}</p>
+    </div></div>
+    <div class="card auth-card">
+      <form id="recoveryForm" novalidate>
+        ${passwordField('newPassword', I18n.t('newPassword'), 'new-password', I18n.t('createStrongPw'))}
+        ${passwordField('confirmNewPassword', I18n.t('confirmNewPassword'), 'new-password', I18n.t('reenterPw'))}
+        <div id="recoveryPwRules">${renderPwRules('')}</div>
+        <p class="err" id="recoveryPwErr" role="alert"></p>
+        <button class="btn" type="submit" id="recoveryPwSave">${I18n.t('saveNewPassword')}</button>
+        <button type="button" class="btn ghost" id="recoveryCancel" style="width:100%;margin-top:8px">${I18n.t('backToLogin')}</button>
+      </form>
+    </div>
+  </div>`;
+  bindPasswordToggles(V());
+  const pwInput = $('#newPassword');
+  pwInput?.addEventListener('input', () => {
+    const box = $('#recoveryPwRules');
+    if (box) box.innerHTML = renderPwRules(pwInput.value);
+  });
+  $('#recoveryCancel').onclick = async () => {
+    try { await Store.signOut(); } catch (_) { Store.clearPasswordRecovery(); }
+    location.hash = '#/login';
+    authScreen('login');
+  };
+  $('#recoveryForm').onsubmit = async e => {
+    e.preventDefault();
+    const password = String($('#newPassword')?.value || '');
+    const confirm = String($('#confirmNewPassword')?.value || '');
+    const err = $('#recoveryPwErr');
+    const btn = $('#recoveryPwSave');
+    err.textContent = '';
+    if (!passwordValid(password)) { err.textContent = I18n.t('passwordWeak'); return; }
+    if (password !== confirm) { err.textContent = I18n.t('passwordMismatch'); return; }
+    btn.disabled = true;
+    try {
+      await Store.changePassword(password);
+      UI.toast(I18n.t('newPasswordSaved'));
+      await bootApp();
+    } catch (ex) {
+      err.textContent = Store.errMsg(ex);
+      btn.disabled = false;
+    }
+  };
+  pwInput?.focus();
 }
 
 /* ---------- Dashboard ---------- */
@@ -3199,6 +3261,10 @@ function route() {
     startGuest();
     return;
   }
+  if (Store.getUser() && Store.isPasswordRecovery()) {
+    showRecoveryPasswordScreen();
+    return;
+  }
   if (!Store.getUser()) {
     authScreen(location.hash === '#/signup' ? 'signup' : 'login');
     return;
@@ -3221,6 +3287,10 @@ function route() {
 
 async function bootApp() {
   updateAuthUI();
+  if (!Store.isGuest() && Store.getUser() && Store.isPasswordRecovery()) {
+    showRecoveryPasswordScreen();
+    return;
+  }
   const peeked = typeof Store.peekProfile === 'function' ? Store.peekProfile() : null;
   if (peeked) setCurrentProfile(peeked);
   const profileTask = Store.getProfile().then(p => {
@@ -3306,6 +3376,7 @@ async function start() {
       await startGuest();
       return;
     }
+    const redirect = Store.authRedirectParams();
     const session = await Store.getSession();
     Store.onAuthChange(async s => {
       if (!s && !Store.isGuest()) {
@@ -3314,6 +3385,24 @@ async function start() {
         authScreen('login');
       }
     });
+    if (redirect.error || redirect.errorCode || (redirect.attempted && !session)) {
+      Store.clearPasswordRecovery();
+      Store.clearAuthRedirectParams();
+      pendingAuthError = I18n.t('resetLinkInvalid');
+      updateAuthUI();
+      authScreen('login');
+      armNav();
+      return;
+    }
+    if (session && (Store.isPasswordRecovery() || redirect.recovery)) {
+      Store.markPasswordRecovery();
+      Store.clearAuthRedirectParams();
+      updateAuthUI();
+      showRecoveryPasswordScreen();
+      armNav();
+      return;
+    }
+    if (redirect.attempted) Store.clearAuthRedirectParams();
     if (session) await bootApp();
     else {
       updateAuthUI();
@@ -3406,7 +3495,8 @@ $('#importCardsFile').onchange = e => {
 };
 I18n.bindRefresh(() => {
   I18n.applyNav();
-  if (Store.getUser()) route();
+  if (Store.getUser() && Store.isPasswordRecovery()) showRecoveryPasswordScreen();
+  else if (Store.getUser()) route();
   else authScreen(location.hash === '#/signup' ? 'signup' : 'login');
 });
 start();
