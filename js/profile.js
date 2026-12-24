@@ -17,24 +17,54 @@ const ProfilePage = (() => {
     return `<div id="avatarPreview" class="avatar-fallback" aria-hidden="true">${UI.esc(initial)}</div>`;
   }
 
+  function profileFormBusy() {
+    const fm = document.querySelector('#profileForm');
+    return !!(fm && fm.contains(document.activeElement));
+  }
+
+  async function refreshProfile() {
+    try {
+      const fresh = await Store.getProfile();
+      if ((location.hash || '') !== '#/profile') return;
+      if (profileFormBusy()) {
+        profile = fresh;
+        if (typeof setCurrentProfile === 'function') setCurrentProfile(fresh);
+        return;
+      }
+      if (JSON.stringify(fresh) !== JSON.stringify(profile)) paintProfile(fresh);
+    } catch (_) { /* keep the cached profile on screen */ }
+  }
+
   async function render() {
     const V = () => document.querySelector('#view');
+    const cached = typeof Store.peekProfile === 'function' ? Store.peekProfile() : null;
+    if (cached) {
+      paintProfile(cached);
+      if (!Store.isGuest()) refreshProfile();
+      return;
+    }
     V().innerHTML = `<p class="muted">${I18n.t('loadingProfile')}</p>`;
     try {
       profile = await Store.getProfile();
-      if (typeof setCurrentProfile === 'function') setCurrentProfile(profile);
-      // Theme/accent only — do NOT reset language from DB (would undo EN/JA selection)
-      Theme.reconcileProfile({
-        theme: profile.theme,
-        accent_color: profile.accentColor
-      });
-      I18n.applyNav();
     } catch (e) {
       V().innerHTML = `<div class="empty"><h2>${I18n.t('loadProfileFail')}</h2>
         <p class="muted">${UI.esc(Store.errMsg(e))}</p>
         <p class="muted">${I18n.t('runProfileHint')}</p></div>`;
       return;
     }
+    paintProfile(profile);
+  }
+
+  function paintProfile(next) {
+    const V = () => document.querySelector('#view');
+    profile = next;
+    if (typeof setCurrentProfile === 'function') setCurrentProfile(profile);
+    // Theme/accent only — do NOT reset language from DB (would undo EN/JA selection)
+    Theme.reconcileProfile({
+      theme: profile.theme,
+      accent_color: profile.accentColor
+    });
+    I18n.applyNav();
 
     const p = profile;
     const learn = new Set(p.learningLanguages || []);

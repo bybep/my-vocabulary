@@ -3216,7 +3216,23 @@ function route() {
 
 async function bootApp() {
   updateAuthUI();
-  V().innerHTML = `<p class="muted">${I18n.t('loadingDecks')}</p>`;
+  const peeked = typeof Store.peekProfile === 'function' ? Store.peekProfile() : null;
+  if (peeked) setCurrentProfile(peeked);
+  const profileTask = Store.getProfile().then(p => {
+    setCurrentProfile(p);
+    // First login sync: apply saved language once from profile (skip forcing for guest)
+    if (!Store.isGuest() && p.uiLanguage) I18n.set(p.uiLanguage, { refresh: false });
+    Theme.reconcileProfile({ theme: p.theme, accent_color: p.accentColor });
+    I18n.applyNav();
+    return p;
+  }).catch(() => null);
+  const openProfileEarly = (location.hash || '') === '#/profile' && !!peeked;
+  if (openProfileEarly) {
+    route();
+    armNav();
+  } else {
+    V().innerHTML = `<p class="muted">${I18n.t('loadingDecks')}</p>`;
+  }
   try {
     D = await Store.load();
     if (Store.isGuest()) {
@@ -3239,22 +3255,15 @@ async function bootApp() {
         UI.toast(Store.errMsg(ex), 'err');
       }
     }
-    try {
-      const p = await Store.getProfile();
-      setCurrentProfile(p);
-      // First login sync: apply saved language once from profile (skip forcing for guest)
-      if (!Store.isGuest() && p.uiLanguage) I18n.set(p.uiLanguage, { refresh: false });
-      Theme.reconcileProfile({ theme: p.theme, accent_color: p.accentColor });
-      I18n.applyNav();
-    } catch (_) { /* profile.sql may not be applied yet */ }
+    await profileTask;
     if (!Store.isGuest() && !D.decks.some(d => d.isOwner)) {
       setTimeout(() => UI.toast(I18n.t('tipNewDeck')), 600);
     }
     if (!location.hash || location.hash === '#/login' || location.hash === '#/signup' || location.hash === '#/guest') {
       location.hash = '#/';
     }
-    route();
-    armNav();
+    if (!openProfileEarly || (location.hash || '') !== '#/profile') route();
+    if (!navArmed) armNav();
   } catch (e) {
     V().innerHTML = `<div class="empty"><h2>${I18n.t('loadFail')}</h2><p class="muted">${esc(Store.errMsg(e))}</p>
       <p class="muted">${I18n.t('runSchemaHint')}</p>

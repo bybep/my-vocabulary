@@ -5,7 +5,11 @@ const Store = (() => {
   let user = null;
   let guestMode = false;
   let data = { decks: [], cards: [], history: [], studyLog: [] };
+  let profileCache = null;
+  let profileFresh = false;
+  let profileInflight = null;
   const PERSIST_KEY = 'myVocabulary.persistAuth';
+  const PROFILE_CACHE_KEY = 'myVocabulary.profile';
   const GUEST_KEY = 'myVocabulary.guest';
   const GUEST_DATA_KEY = 'myVocabulary.guestData';
   const GUEST_PENDING_KEY = 'myVocabulary.guestPending';
@@ -353,23 +357,19 @@ const Store = (() => {
     const decksRaw = await selectAll(() => sb.from('decks').select('*').order('created_at', { ascending: false }).order('id'));
 
     const deckIds = decksRaw.map(d => d.id);
-    let cardsRaw = [];
-    if (deckIds.length) {
-      cardsRaw = await selectAll(() => sb.from('cards').select('*').in('deck_id', deckIds).order('id'));
-    }
-
+    const cardsTask = deckIds.length
+      ? selectAll(() => sb.from('cards').select('*').in('deck_id', deckIds).order('id'))
+      : Promise.resolve([]);
     // Own progress only (RLS). Do not filter by every card id — that URL grows with the deck.
-    const progRaw = await selectAll(() => sb.from('card_progress').select('*').eq('user_id', uid_).order('card_id'));
+    const progTask = selectAll(() => sb.from('card_progress').select('*').eq('user_id', uid_).order('card_id'));
+    const histTask = selectAll(() => sb.from('learning_history').select('*').eq('user_id', uid_).order('studied_at', { ascending: false }).order('id'));
+    const studyTask = selectAll(() => sb.from('study_log').select('id, card_id, studied_at').eq('user_id', uid_).order('studied_at').order('id'))
+      .catch(e => {
+        if (!/study_log|schema cache|does not exist|PGRST/i.test(errMsg(e))) throw e;
+        return [];
+      });
+    const [cardsRaw, progRaw, histRaw, studyRaw] = await Promise.all([cardsTask, progTask, histTask, studyTask]);
     const progByCard = Object.fromEntries(progRaw.map(p => [p.card_id, p]));
-
-    const histRaw = await selectAll(() => sb.from('learning_history').select('*').eq('user_id', uid_).order('studied_at', { ascending: false }).order('id'));
-
-    let studyRaw = [];
-    try {
-      studyRaw = await selectAll(() => sb.from('study_log').select('id, card_id, studied_at').eq('user_id', uid_).order('studied_at').order('id'));
-    } catch (e) {
-      if (!/study_log|schema cache|does not exist|PGRST/i.test(errMsg(e))) throw e;
-    }
 
     const decks = (decksRaw || []).map(d => mapDeck(d, d.owner_id === uid_));
     const cards = cardsRaw.map(c => mapCard(c, progByCard[c.id]));
@@ -889,6 +889,7 @@ const Store = (() => {
     if (error) throw error;
     user = session?.user || null;
     guestMode = false;
+    if (!user || profileCache?.id !== user.id) clearProfileCache(false);
     return session;
   }
 
@@ -931,6 +932,7 @@ const Store = (() => {
     user = null;
     guestMode = false;
     data = { decks: [], cards: [], history: [], studyLog: [] };
+    clearProfileCache();
   }
 
   function onAuthChange(cb) {
@@ -938,6 +940,7 @@ const Store = (() => {
     return sb.auth.onAuthStateChange((_event, session) => {
       if (session?.user && (guestMode || user?.isGuest)) exitGuest();
       user = session?.user || (isGuest() ? user : null);
+      if (!session?.user && !isGuest()) clearProfileCache();
       cb(session);
     });
   }
@@ -977,6 +980,46 @@ const Store = (() => {
     };
   }
 
+  function readStoredProfile(uid) {
+    if (!uid) return null;
+    try {
+      const parsed = JSON.parse(localStorage.getItem(PROFILE_CACHE_KEY) || 'null');
+      if (!parsed || parsed.id !== uid || parsed.isGuest) return null;
+      return parsed;
+    } catch (_) { return null; }
+  }
+
+  function writeStoredProfile(profile) {
+    if (!profile || profile.isGuest || !profile.id) return;
+    try { localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(profile)); } catch (_) {}
+  }
+
+  function rememberProfile(profile) {
+    profileCache = profile || null;
+    profileFresh = !!profileCache;
+    if (profileCache) writeStoredProfile(profileCache);
+    return profileCache;
+  }
+
+  function clearProfileCache(removeStored = true) {
+    profileCache = null;
+    profileFresh = false;
+    profileInflight = null;
+    if (!removeStored) return;
+    try { localStorage.removeItem(PROFILE_CACHE_KEY); } catch (_) {}
+  }
+
+  function peekProfile() {
+    if (isGuest()) return guestProfile();
+    if (profileCache && profileCache.id === user?.id) return profileCache;
+    const stored = readStoredProfile(user?.id);
+    if (stored) {
+      profileCache = stored;
+      profileFresh = false;
+    }
+    return stored;
+  }
+
   function guestProfile() {
     return {
       id: GUEST_ID,
@@ -1000,17 +1043,26 @@ const Store = (() => {
   async function ensureProfile() {
     if (!user) throw new Error('Not signed in');
     if (isGuest()) return guestProfile();
-    const { data: existing, error } = await sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
-    if (error) throw error;
-    if (existing) return mapProfile(existing);
-    const row = {
-      id: user.id,
-      email: user.email || '',
-      full_name: (user.email || 'user').split('@')[0]
-    };
-    const { data: created, error: ie } = await sb.from('profiles').insert(row).select().single();
-    if (ie) throw ie;
-    return mapProfile(created);
+    if (profileFresh && profileCache && profileCache.id === user.id && !profileCache.isGuest) return profileCache;
+    if (profileInflight) return profileInflight;
+    profileInflight = (async () => {
+      const { data: existing, error } = await sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
+      if (error) throw error;
+      if (existing) return rememberProfile(mapProfile(existing));
+      const row = {
+        id: user.id,
+        email: user.email || '',
+        full_name: (user.email || 'user').split('@')[0]
+      };
+      const { data: created, error: ie } = await sb.from('profiles').insert(row).select().single();
+      if (ie) throw ie;
+      return rememberProfile(mapProfile(created));
+    })();
+    try {
+      return await profileInflight;
+    } finally {
+      profileInflight = null;
+    }
   }
 
   async function getProfile() {
@@ -1036,7 +1088,7 @@ const Store = (() => {
     if (accent) patch.accent_color = accent;
     const { data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single();
     if (error) throw error;
-    return mapProfile(r);
+    return rememberProfile(mapProfile(r));
   }
 
   async function updateProfile(fields) {
@@ -1075,7 +1127,7 @@ const Store = (() => {
       if (ae) throw ae;
       user = authRes.user;
     }
-    return mapProfile(r);
+    return rememberProfile(mapProfile(r));
   }
 
   async function uploadAvatar(file) {
@@ -1094,7 +1146,7 @@ const Store = (() => {
     const url = `${data.publicUrl}?t=${Date.now()}`;
     const { data: r, error } = await sb.from('profiles').update({ avatar_url: url, updated_at: now() }).eq('id', user.id).select().single();
     if (error) throw error;
-    return mapProfile(r);
+    return rememberProfile(mapProfile(r));
   }
 
   async function changePassword(newPassword) {
@@ -1113,6 +1165,7 @@ const Store = (() => {
     if (error) throw error;
     user = null;
     data = { decks: [], cards: [], history: [], studyLog: [] };
+    clearProfileCache();
     try { await sb.auth.signOut(); } catch (_) {}
   }
 
@@ -1124,7 +1177,7 @@ const Store = (() => {
     upsertProgress, recordStudy, addHistory, updateHistory, seedSamples,
     uploadCardImage, signedCardImageUrl, deleteImageIfUnused,
     getSession, signUp, signIn, resetPassword, signOut, onAuthChange, setPersistPreference,
-    getProfile, updateProfile, updateAppearance, uploadAvatar, changePassword, deleteAccount,
+    getProfile, peekProfile, updateProfile, updateAppearance, uploadAvatar, changePassword, deleteAccount,
     exportJSON, uid, now, errMsg, onError: null
   };
 })();
