@@ -17,9 +17,12 @@ create table if not exists public.profiles (
   theme text not null default 'system'
     check (theme in ('light', 'dark', 'system')),
   accent_color text not null default 'purple'
-    check (accent_color in ('purple', 'cyan', 'blue', 'peach', 'matcha', 'rose', 'sky', 'honey', 'ink', 'citrus')),
+    check (accent_color in ('purple', 'cyan', 'blue', 'peach', 'matcha', 'rose', 'sky', 'honey', 'ink', 'citrus', 'momiji', 'indigo', 'sakura', 'kurumi', 'sumi', 'beni')),
+  background_color text not null default 'accent'
+    check (background_color in ('accent', 'white', 'cream', 'sand', 'sky', 'mint', 'lavender', 'peach', 'gray')),
   ui_language text not null default 'en'
     check (ui_language in ('en', 'vi', 'ja')),
+  season_effects boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

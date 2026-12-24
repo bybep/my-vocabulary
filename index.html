@@ -15,6 +15,12 @@
     document.documentElement.style.colorScheme = mode;
     var accent = localStorage.getItem('myVocabulary.accent') || 'purple';
     document.documentElement.dataset.accent = accent;
+    var background = localStorage.getItem('myVocabulary.background') || 'accent';
+    document.documentElement.dataset.background = background;
+    if (mode === 'dark') {
+      document.documentElement.style.setProperty('--background', '#17181C');
+      document.documentElement.style.setProperty('--text-primary', '#ECEEF2');
+    }
     var lang = localStorage.getItem('myVocabulary.uiLang') || 'en';
     document.documentElement.lang = lang === 'ja' ? 'ja' : lang === 'vi' ? 'vi' : 'en';
   } catch (e) {}
@@ -46,7 +52,7 @@
       <div class="side-avatar" id="sideAvatar"><span>U</span></div>
       <div class="side-user-meta">
         <div class="user-line" id="userEmail"></div>
-        <small id="mode">☁ Cloud · Supabase</small>
+        <small id="mode">☁ Cloud</small>
       </div>
     </div>
     <button class="btn ghost" data-act="seed" type="button">✨ Sample decks</button>

@@ -3297,7 +3297,8 @@ async function bootApp() {
     setCurrentProfile(p);
     // First login sync: apply saved language once from profile (skip forcing for guest)
     if (!Store.isGuest() && p.uiLanguage) I18n.set(p.uiLanguage, { refresh: false });
-    Theme.reconcileProfile({ theme: p.theme, accent_color: p.accentColor });
+    Theme.reconcileProfile({ theme: p.theme, accent_color: p.accentColor, background_color: p.backgroundColor });
+    if (typeof reconcileSeasonProfile === 'function') reconcileSeasonProfile(p);
     I18n.applyNav();
     return p;
   }).catch(() => null);

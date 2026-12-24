@@ -44,6 +44,7 @@ function startSeason(name = currentSeason()) {
 
   const cfg = SEASONS[name] || SEASONS.winter;
   const canvas = document.createElement('canvas');
+  canvas.className = 'season-canvas';
   canvas.setAttribute('aria-hidden', 'true');
   canvas.style.cssText =
     'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:50';
@@ -151,4 +152,85 @@ function startSeason(name = currentSeason()) {
   };
 }
 
-startSeason();
+const SEASON_KEY = 'myVocabulary.seasonEffects';
+let stopCurrent = null;
+let chosenSeasonEffects = null;
+let seasonSaveTicket = 0;
+
+function seasonEffectsEnabled() {
+  if (chosenSeasonEffects != null) return chosenSeasonEffects;
+  try { return localStorage.getItem(SEASON_KEY) !== '0'; } catch (_) { return true; }
+}
+
+function clearSeasonLayers() {
+  document.querySelectorAll('.season-decor, canvas.season-canvas').forEach(el => el.remove());
+  // Old snow layers were full-screen canvases on body, without the season class.
+  document.querySelectorAll('body > canvas').forEach(el => {
+    const style = el.getAttribute('style') || '';
+    if (/position:\s*fixed/.test(style) && /inset:\s*0/.test(style)) el.remove();
+  });
+}
+
+function stopSeasonEffects() {
+  if (typeof stopCurrent === 'function') {
+    try { stopCurrent(); } catch (_) {}
+  }
+  stopCurrent = null;
+  clearSeasonLayers();
+}
+
+function applySeasonEffects() {
+  stopSeasonEffects();
+  if (seasonEffectsEnabled()) stopCurrent = startSeason();
+  syncSeasonSwitch();
+}
+
+function syncSeasonSwitch() {
+  const sw = document.querySelector('#seasonEffects');
+  if (!sw) return;
+  const on = seasonEffectsEnabled();
+  sw.checked = on;
+  sw.setAttribute('aria-checked', on ? 'true' : 'false');
+  const note = document.querySelector('#seasonEffectsReduced');
+  if (note) note.hidden = !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function persistSeasonEffects(on) {
+  if (typeof Store === 'undefined' || !Store.getUser?.() || Store.isGuest?.() || typeof Store.updateAppearance !== 'function') {
+    chosenSeasonEffects = null;
+    return;
+  }
+  const ticket = ++seasonSaveTicket;
+  Store.updateAppearance({ seasonEffects: on }).then(profile => {
+    if (ticket !== seasonSaveTicket) return;
+    chosenSeasonEffects = null;
+    if (typeof setCurrentProfile === 'function') setCurrentProfile(profile);
+  }).catch(err => {
+    if (typeof UI !== 'undefined') UI.toast(Store.errMsg(err), 'err');
+  });
+}
+
+function setSeasonEffects(on) {
+  const enabled = !!on;
+  chosenSeasonEffects = enabled;
+  try { localStorage.setItem(SEASON_KEY, enabled ? '1' : '0'); } catch (_) {}
+  applySeasonEffects();
+  persistSeasonEffects(enabled);
+}
+
+function reconcileSeasonProfile(p = {}) {
+  if (!p || p.isGuest || typeof p.seasonEffects !== 'boolean') {
+    applySeasonEffects();
+    return;
+  }
+  const on = chosenSeasonEffects != null ? chosenSeasonEffects : p.seasonEffects;
+  try { localStorage.setItem(SEASON_KEY, on ? '1' : '0'); } catch (_) {}
+  applySeasonEffects();
+  if (chosenSeasonEffects != null && p.seasonEffects !== chosenSeasonEffects) persistSeasonEffects(chosenSeasonEffects);
+}
+
+if (window.matchMedia) {
+  window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => applySeasonEffects());
+}
+
+applySeasonEffects();

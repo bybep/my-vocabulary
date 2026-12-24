@@ -13,8 +13,10 @@ Quizlet-style vocabulary app with **Supabase Auth + Database**.
 2. Open **SQL Editor** → New query
 3. Paste and run everything in `supabase/schema.sql`
 4. Also run `supabase/profile.sql` (profiles + avatar storage + delete account)
-5. Run `supabase/grants-fix.sql` if you see permission errors
-6. Open **Authentication → Providers** → enable **Email**
+5. Run `supabase/season-effects-migration.sql` if the profile table was created earlier
+6. Run `supabase/background-color-migration.sql` if the profile table was created earlier
+7. Run `supabase/grants-fix.sql` if you see permission errors
+8. Open **Authentication → Providers** → enable **Email**
    - For quick testing you can disable “Confirm email” under Auth → Providers → Email
 
 ## 2. Configure the app

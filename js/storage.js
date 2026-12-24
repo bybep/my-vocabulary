@@ -1158,7 +1158,9 @@ const Store = (() => {
       preferredMode: r.preferred_mode || 'flashcards',
       theme: r.theme || 'system',
       accentColor: r.accent_color || 'purple',
+      backgroundColor: r.background_color || 'accent',
       uiLanguage: r.ui_language || 'en',
+      seasonEffects: Object.prototype.hasOwnProperty.call(r, 'season_effects') ? r.season_effects !== false : undefined,
       updatedAt: r.updated_at
     };
   }
@@ -1217,7 +1219,9 @@ const Store = (() => {
       preferredMode: 'flashcards',
       theme: typeof Theme !== 'undefined' ? Theme.get() : 'system',
       accentColor: typeof Theme !== 'undefined' ? Theme.getAccent() : 'purple',
+      backgroundColor: typeof Theme !== 'undefined' && Theme.getBackground ? Theme.getBackground() : 'accent',
       uiLanguage: typeof I18n !== 'undefined' ? I18n.get() : 'en',
+      seasonEffects: typeof seasonEffectsEnabled === 'function' ? seasonEffectsEnabled() : true,
       updatedAt: now(),
       isGuest: true
     };
@@ -1257,18 +1261,21 @@ const Store = (() => {
   async function updateAppearance(fields = {}) {
     if (!user) throw new Error('Not signed in');
     const theme = ['light', 'dark', 'system'].includes(fields.theme) ? fields.theme : null;
-    const accent = ['purple', 'cyan', 'blue', 'peach', 'matcha', 'rose', 'sky', 'honey', 'ink', 'citrus'].includes(fields.accentColor)
-      ? fields.accentColor
-      : null;
+    const accent = typeof Theme !== 'undefined' && Theme.isAccent?.(fields.accentColor) ? fields.accentColor : null;
+    const background = typeof Theme !== 'undefined' && Theme.isBackground?.(fields.backgroundColor) ? fields.backgroundColor : null;
+    const seasonEffects = typeof fields.seasonEffects === 'boolean' ? fields.seasonEffects : null;
     if (isGuest()) {
       if (theme && typeof Theme !== 'undefined') Theme.set(theme);
       if (accent && typeof Theme !== 'undefined') Theme.setAccent(accent);
+      if (background && typeof Theme !== 'undefined') Theme.setBackground(background);
       return guestProfile();
     }
     await ensureProfile();
     const patch = { updated_at: now() };
     if (theme) patch.theme = theme;
     if (accent) patch.accent_color = accent;
+    if (background) patch.background_color = background;
+    if (seasonEffects != null) patch.season_effects = seasonEffects;
     const { data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single();
     if (error) throw error;
     return rememberProfile(mapProfile(r));
@@ -1279,11 +1286,15 @@ const Store = (() => {
     if (isGuest()) {
       // Appearance only — stays on this device, never written to DB
       const theme = ['light', 'dark', 'system'].includes(fields.theme) ? fields.theme : 'system';
-      const accent = ['purple', 'cyan', 'blue', 'peach', 'matcha', 'rose', 'sky', 'honey', 'ink', 'citrus'].includes(fields.accentColor) ? fields.accentColor : 'purple';
+      const accent = typeof Theme !== 'undefined' && Theme.isAccent?.(fields.accentColor) ? fields.accentColor : 'purple';
+      const background = typeof Theme !== 'undefined' && Theme.isBackground?.(fields.backgroundColor) ? fields.backgroundColor : 'accent';
       const lang = ['en', 'vi', 'ja'].includes(fields.uiLanguage) ? fields.uiLanguage : 'en';
-      if (typeof Theme !== 'undefined') Theme.applyPrefs({ theme, accent_color: accent });
+      if (typeof Theme !== 'undefined') Theme.applyPrefs({ theme, accent_color: accent, background_color: background });
       if (typeof I18n !== 'undefined') I18n.set(lang, { refresh: false });
-      return { ...guestProfile(), theme, accentColor: accent, uiLanguage: lang };
+      const seasonEffects = typeof fields.seasonEffects === 'boolean'
+        ? fields.seasonEffects
+        : (typeof seasonEffectsEnabled === 'function' ? seasonEffectsEnabled() : true);
+      return { ...guestProfile(), theme, accentColor: accent, backgroundColor: background, uiLanguage: lang, seasonEffects };
     }
     const patch = {
       full_name: fields.fullName ?? '',
@@ -1295,10 +1306,12 @@ const Store = (() => {
       learning_languages: fields.learningLanguages || [],
       preferred_mode: fields.preferredMode === 'quiz' ? 'quiz' : 'flashcards',
       theme: ['light', 'dark', 'system'].includes(fields.theme) ? fields.theme : 'system',
-      accent_color: ['purple', 'cyan', 'blue', 'peach', 'matcha', 'rose', 'sky', 'honey', 'ink', 'citrus'].includes(fields.accentColor) ? fields.accentColor : 'purple',
+      accent_color: typeof Theme !== 'undefined' && Theme.isAccent?.(fields.accentColor) ? fields.accentColor : 'purple',
+      background_color: typeof Theme !== 'undefined' && Theme.isBackground?.(fields.backgroundColor) ? fields.backgroundColor : 'accent',
       ui_language: ['en', 'vi', 'ja'].includes(fields.uiLanguage) ? fields.uiLanguage : 'en',
       updated_at: now()
     };
+    if (typeof fields.seasonEffects === 'boolean') patch.season_effects = fields.seasonEffects;
     if (fields.avatarUrl != null) patch.avatar_url = fields.avatarUrl || null;
 
     const { data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single();

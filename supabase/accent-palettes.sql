@@ -8,5 +8,6 @@ alter table public.profiles
   check (accent_color in (
     'purple', 'cyan', 'blue',
     'peach', 'matcha', 'rose',
-    'sky', 'honey', 'ink', 'citrus'
+    'sky', 'honey', 'ink', 'citrus',
+    'momiji', 'indigo', 'sakura', 'kurumi', 'sumi', 'beni'
   ));

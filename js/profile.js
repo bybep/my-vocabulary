@@ -62,8 +62,10 @@ const ProfilePage = (() => {
     // Theme/accent only — do NOT reset language from DB (would undo EN/JA selection)
     Theme.reconcileProfile({
       theme: profile.theme,
-      accent_color: profile.accentColor
+      accent_color: profile.accentColor,
+      background_color: profile.backgroundColor
     });
+    if (typeof reconcileSeasonProfile === 'function') reconcileSeasonProfile(profile);
     I18n.applyNav();
 
     const p = profile;
@@ -196,6 +198,25 @@ const ProfilePage = (() => {
               <option value="honey"${p.accentColor === 'honey' ? ' selected' : ''}>${t('honey')}</option>
               <option value="ink"${p.accentColor === 'ink' ? ' selected' : ''}>${t('ink')}</option>
               <option value="citrus"${p.accentColor === 'citrus' ? ' selected' : ''}>${t('citrus')}</option>
+              <option value="momiji"${p.accentColor === 'momiji' ? ' selected' : ''}>${t('momiji')}</option>
+              <option value="indigo"${p.accentColor === 'indigo' ? ' selected' : ''}>${t('indigo')}</option>
+              <option value="sakura"${p.accentColor === 'sakura' ? ' selected' : ''}>${t('sakura')}</option>
+              <option value="kurumi"${p.accentColor === 'kurumi' ? ' selected' : ''}>${t('kurumi')}</option>
+              <option value="sumi"${p.accentColor === 'sumi' ? ' selected' : ''}>${t('sumi')}</option>
+              <option value="beni"${p.accentColor === 'beni' ? ' selected' : ''}>${t('beni')}</option>
+            </select>
+          </label>
+          <label>${t('backgroundColor')}
+            <select name="backgroundColor">
+              <option value="accent"${(p.backgroundColor || 'accent') === 'accent' ? ' selected' : ''}>${t('bgAccent')}</option>
+              <option value="white"${p.backgroundColor === 'white' ? ' selected' : ''}>${t('bgWhite')}</option>
+              <option value="cream"${p.backgroundColor === 'cream' ? ' selected' : ''}>${t('bgCream')}</option>
+              <option value="sand"${p.backgroundColor === 'sand' ? ' selected' : ''}>${t('bgSand')}</option>
+              <option value="sky"${p.backgroundColor === 'sky' ? ' selected' : ''}>${t('bgSky')}</option>
+              <option value="mint"${p.backgroundColor === 'mint' ? ' selected' : ''}>${t('bgMint')}</option>
+              <option value="lavender"${p.backgroundColor === 'lavender' ? ' selected' : ''}>${t('bgLavender')}</option>
+              <option value="peach"${p.backgroundColor === 'peach' ? ' selected' : ''}>${t('bgPeach')}</option>
+              <option value="gray"${p.backgroundColor === 'gray' ? ' selected' : ''}>${t('bgGray')}</option>
             </select>
           </label>
           <label>${t('uiLanguage')}
@@ -205,6 +226,16 @@ const ProfilePage = (() => {
               <option value="ja"${currentLang === 'ja' ? ' selected' : ''}>${t('japanese')}</option>
             </select>
           </label>
+        </div>
+        <div class="season-switch-row">
+          <label class="season-switch" for="seasonEffects">
+            <span class="season-switch-copy">
+              <strong>${t('seasonEffects')}</strong>
+              <small>${t('seasonEffectsHint')}</small>
+            </span>
+            <input type="checkbox" role="switch" id="seasonEffects" ${(typeof seasonEffectsEnabled !== 'function' || seasonEffectsEnabled()) ? 'checked' : ''} aria-checked="${(typeof seasonEffectsEnabled !== 'function' || seasonEffectsEnabled()) ? 'true' : 'false'}">
+          </label>
+          <p class="muted season-reduced" id="seasonEffectsReduced"${window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? '' : ' hidden'}>${t('seasonEffectsReduced')}</p>
         </div>
         <div class="accent-preview" role="group" aria-label="Accent preview">
           <button type="button" class="accent-dot purple" data-accent-opt="purple" aria-label="${t('purple')}" aria-pressed="${p.accentColor === 'purple'}"></button>
@@ -217,6 +248,23 @@ const ProfilePage = (() => {
           <button type="button" class="accent-dot honey" data-accent-opt="honey" aria-label="${t('honey')}" aria-pressed="${p.accentColor === 'honey'}"></button>
           <button type="button" class="accent-dot ink" data-accent-opt="ink" aria-label="${t('ink')}" aria-pressed="${p.accentColor === 'ink'}"></button>
           <button type="button" class="accent-dot citrus" data-accent-opt="citrus" aria-label="${t('citrus')}" aria-pressed="${p.accentColor === 'citrus'}"></button>
+          <button type="button" class="accent-dot momiji" data-accent-opt="momiji" aria-label="${t('momiji')}" aria-pressed="${p.accentColor === 'momiji'}"></button>
+          <button type="button" class="accent-dot indigo" data-accent-opt="indigo" aria-label="${t('indigo')}" aria-pressed="${p.accentColor === 'indigo'}"></button>
+          <button type="button" class="accent-dot sakura" data-accent-opt="sakura" aria-label="${t('sakura')}" aria-pressed="${p.accentColor === 'sakura'}"></button>
+          <button type="button" class="accent-dot kurumi" data-accent-opt="kurumi" aria-label="${t('kurumi')}" aria-pressed="${p.accentColor === 'kurumi'}"></button>
+          <button type="button" class="accent-dot sumi" data-accent-opt="sumi" aria-label="${t('sumi')}" aria-pressed="${p.accentColor === 'sumi'}"></button>
+          <button type="button" class="accent-dot beni" data-accent-opt="beni" aria-label="${t('beni')}" aria-pressed="${p.accentColor === 'beni'}"></button>
+        </div>
+        <div class="bg-preview" role="group" aria-label="${t('backgroundColor')}">
+          <button type="button" class="bg-dot accent" data-bg-opt="accent" aria-label="${t('bgAccent')}" aria-pressed="${(p.backgroundColor || 'accent') === 'accent'}"></button>
+          <button type="button" class="bg-dot white" data-bg-opt="white" aria-label="${t('bgWhite')}" aria-pressed="${p.backgroundColor === 'white'}"></button>
+          <button type="button" class="bg-dot cream" data-bg-opt="cream" aria-label="${t('bgCream')}" aria-pressed="${p.backgroundColor === 'cream'}"></button>
+          <button type="button" class="bg-dot sand" data-bg-opt="sand" aria-label="${t('bgSand')}" aria-pressed="${p.backgroundColor === 'sand'}"></button>
+          <button type="button" class="bg-dot sky" data-bg-opt="sky" aria-label="${t('bgSky')}" aria-pressed="${p.backgroundColor === 'sky'}"></button>
+          <button type="button" class="bg-dot mint" data-bg-opt="mint" aria-label="${t('bgMint')}" aria-pressed="${p.backgroundColor === 'mint'}"></button>
+          <button type="button" class="bg-dot lavender" data-bg-opt="lavender" aria-label="${t('bgLavender')}" aria-pressed="${p.backgroundColor === 'lavender'}"></button>
+          <button type="button" class="bg-dot peach" data-bg-opt="peach" aria-label="${t('bgPeach')}" aria-pressed="${p.backgroundColor === 'peach'}"></button>
+          <button type="button" class="bg-dot gray" data-bg-opt="gray" aria-label="${t('bgGray')}" aria-pressed="${p.backgroundColor === 'gray'}"></button>
         </div>
       </section>
 
@@ -245,7 +293,9 @@ const ProfilePage = (() => {
       preferredMode: String(fd.get('preferredMode') || 'flashcards'),
       theme: String(fd.get('theme') || 'system'),
       accentColor: String(fd.get('accentColor') || 'purple'),
+      backgroundColor: String(fd.get('backgroundColor') || 'accent'),
       uiLanguage: String(fd.get('uiLanguage') || 'en'),
+      seasonEffects: typeof seasonEffectsEnabled === 'function' ? seasonEffectsEnabled() : true,
       newPassword: String(fd.get('newPassword') || ''),
       confirmPassword: String(fd.get('confirmPassword') || '')
     };
@@ -303,6 +353,12 @@ const ProfilePage = (() => {
         if (sel) sel.value = btn.dataset.accentOpt;
       };
     });
+    document.querySelectorAll('[data-bg-opt]').forEach(btn => {
+      btn.onclick = () => {
+        const sel = fm.querySelector('[name="backgroundColor"]');
+        if (sel) sel.value = btn.dataset.bgOpt;
+      };
+    });
     fm.querySelectorAll('[data-theme-opt]').forEach(btn => {
       btn.addEventListener('click', () => {
         const sel = fm.querySelector('[name="theme"]');
@@ -312,6 +368,20 @@ const ProfilePage = (() => {
 
     fm.querySelector('[name="theme"]').onchange = e => Theme.chooseTheme(e.target.value);
     fm.querySelector('[name="accentColor"]').onchange = e => Theme.chooseAccent(e.target.value);
+    fm.querySelector('[name="backgroundColor"]').onchange = e => Theme.chooseBackground(e.target.value);
+    const seasonSwitch = fm.querySelector('#seasonEffects');
+    if (seasonSwitch) {
+      seasonSwitch.onchange = () => {
+        seasonSwitch.setAttribute('aria-checked', seasonSwitch.checked ? 'true' : 'false');
+        if (typeof setSeasonEffects === 'function') setSeasonEffects(seasonSwitch.checked);
+      };
+      seasonSwitch.onkeydown = e => {
+        if (e.key !== ' ' && e.key !== 'Enter') return;
+        e.preventDefault();
+        seasonSwitch.checked = !seasonSwitch.checked;
+        seasonSwitch.dispatchEvent(new Event('change'));
+      };
+    }
     fm.querySelector('[name="uiLanguage"]').onchange = e => {
       const lang = e.target.value;
       // Keep in-memory profile in sync so a re-render won't fight the choice before Save
@@ -347,7 +417,7 @@ const ProfilePage = (() => {
         if (!Store.isGuest() && v.newPassword) await Store.changePassword(v.newPassword);
         if (typeof setCurrentProfile === 'function') setCurrentProfile(profile);
         I18n.set(v.uiLanguage, { refresh: false });
-        Theme.applyPrefs({ theme: v.theme, accent_color: v.accentColor });
+        Theme.applyPrefs({ theme: v.theme, accent_color: v.accentColor, background_color: v.backgroundColor });
         I18n.applyNav();
         UI.toast(I18n.t('profileSaved'));
         // Refresh current page so all labels match saved language
