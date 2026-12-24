@@ -10,6 +10,7 @@ const Store = (() => {
   let profileInflight = null;
   const PERSIST_KEY = 'myVocabulary.persistAuth';
   const PROFILE_CACHE_KEY = 'myVocabulary.profile';
+  const APP_CACHE_KEY = 'myVocabulary.appCache';
   const GUEST_KEY = 'myVocabulary.guest';
   const GUEST_DATA_KEY = 'myVocabulary.guestData';
   const GUEST_PENDING_KEY = 'myVocabulary.guestPending';
@@ -388,7 +389,47 @@ const Store = (() => {
     decks.forEach(d => { d.lastStudiedAt = lastByDeck[d.id] || null; });
 
     data = { decks, cards, history, studyLog };
+    writeAppCache();
     return data;
+  }
+
+  function readAppCache() {
+    if (!user || isGuest()) return null;
+    try {
+      const parsed = JSON.parse(localStorage.getItem(APP_CACHE_KEY) || 'null');
+      if (!parsed || parsed.userId !== user.id) return null;
+      if (!Array.isArray(parsed.decks) || !Array.isArray(parsed.cards)) return null;
+      return {
+        decks: parsed.decks,
+        cards: parsed.cards,
+        history: Array.isArray(parsed.history) ? parsed.history : [],
+        studyLog: Array.isArray(parsed.studyLog) ? parsed.studyLog : []
+      };
+    } catch (_) { return null; }
+  }
+
+  function writeAppCache() {
+    if (!user || isGuest()) return;
+    try {
+      localStorage.setItem(APP_CACHE_KEY, JSON.stringify({
+        userId: user.id,
+        decks: data.decks,
+        cards: data.cards,
+        history: data.history,
+        studyLog: data.studyLog
+      }));
+    } catch (_) {}
+  }
+
+  function peekAppCache() {
+    const cached = readAppCache();
+    if (!cached) return null;
+    data = cached;
+    return data;
+  }
+
+  function clearAppCache() {
+    try { localStorage.removeItem(APP_CACHE_KEY); } catch (_) {}
   }
 
   function deckLangFields(fields) {
@@ -933,6 +974,7 @@ const Store = (() => {
     guestMode = false;
     data = { decks: [], cards: [], history: [], studyLog: [] };
     clearProfileCache();
+    clearAppCache();
   }
 
   function onAuthChange(cb) {
@@ -940,7 +982,10 @@ const Store = (() => {
     return sb.auth.onAuthStateChange((_event, session) => {
       if (session?.user && (guestMode || user?.isGuest)) exitGuest();
       user = session?.user || (isGuest() ? user : null);
-      if (!session?.user && !isGuest()) clearProfileCache();
+      if (!session?.user && !isGuest()) {
+        clearProfileCache();
+        clearAppCache();
+      }
       cb(session);
     });
   }
@@ -1166,6 +1211,7 @@ const Store = (() => {
     user = null;
     data = { decks: [], cards: [], history: [], studyLog: [] };
     clearProfileCache();
+    clearAppCache();
     try { await sb.auth.signOut(); } catch (_) {}
   }
 
@@ -1177,7 +1223,7 @@ const Store = (() => {
     upsertProgress, recordStudy, addHistory, updateHistory, seedSamples,
     uploadCardImage, signedCardImageUrl, deleteImageIfUnused,
     getSession, signUp, signIn, resetPassword, signOut, onAuthChange, setPersistPreference,
-    getProfile, peekProfile, updateProfile, updateAppearance, uploadAvatar, changePassword, deleteAccount,
+    getProfile, peekProfile, peekAppCache, updateProfile, updateAppearance, uploadAvatar, changePassword, deleteAccount,
     exportJSON, uid, now, errMsg, onError: null
   };
 })();

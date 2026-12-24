@@ -1,5 +1,6 @@
 /* Views and actions. Hash routes: #/ #/decks #/deck/:id #/study/:id #/quiz/:id #/stats #/login */
 let D = { decks: [], cards: [], history: [], studyLog: [] };
+let bootReady = true;
 let currentProfile = null; // cached profile for dashboard / sidebar
 let pendingLearn = null; // { mode, id, pool, dir } when starting study/quiz from deck modal
 const decksView = { scope: 'all', q: '', lang: '' };
@@ -3203,6 +3204,10 @@ function route() {
     return;
   }
   const h = location.hash || '#/', r = routes.find(x => x[0].test(h));
+  if (!bootReady && h !== '#/' && h !== '') {
+    V().innerHTML = `<p class="muted">${I18n.t('loadingDecks')}</p>`;
+    return;
+  }
   if (r && (h === '#/login' || h === '#/signup' || h === '#/guest')) {
     location.hash = '#/';
     return dashboard();
@@ -3227,7 +3232,14 @@ async function bootApp() {
     return p;
   }).catch(() => null);
   const openProfileEarly = (location.hash || '') === '#/profile' && !!peeked;
+  const cached = !Store.isGuest() && typeof Store.peekAppCache === 'function' ? Store.peekAppCache() : null;
+  const openDashboardEarly = !openProfileEarly && !!cached && (!(location.hash) || location.hash === '#/' || location.hash === '#/login' || location.hash === '#/signup');
+  if (cached) D = cached;
+  bootReady = !cached;
   if (openProfileEarly) {
+    route();
+    armNav();
+  } else if (openDashboardEarly) {
     route();
     armNav();
   } else {
@@ -3255,7 +3267,7 @@ async function bootApp() {
         UI.toast(Store.errMsg(ex), 'err');
       }
     }
-    await profileTask;
+    bootReady = true;
     if (!Store.isGuest() && !D.decks.some(d => d.isOwner)) {
       setTimeout(() => UI.toast(I18n.t('tipNewDeck')), 600);
     }
@@ -3264,7 +3276,13 @@ async function bootApp() {
     }
     if (!openProfileEarly || (location.hash || '') !== '#/profile') route();
     if (!navArmed) armNav();
+    profileTask.then(() => {
+      const h = location.hash || '#/';
+      if (h === '#/' || h === '') route();
+      else updateAuthUI();
+    });
   } catch (e) {
+    bootReady = true;
     V().innerHTML = `<div class="empty"><h2>${I18n.t('loadFail')}</h2><p class="muted">${esc(Store.errMsg(e))}</p>
       <p class="muted">${I18n.t('runSchemaHint')}</p>
       <button class="btn" data-act="logout">${I18n.t('logout')}</button></div>`;
