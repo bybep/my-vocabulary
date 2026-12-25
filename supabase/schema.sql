@@ -36,12 +36,14 @@ create table if not exists public.cards (
   note text,
   image_path text,
   example_reading text,
+  senses jsonb, -- [{pos, meaning, example, exampleReading, exampleVi}]
   example_source text,
   example_source_id text,
   example_source_url text,
   example_license text,
   example_owner text,
   example_translation_ai boolean not null default false,
+  pitch_accent smallint[],
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

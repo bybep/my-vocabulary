@@ -23,6 +23,13 @@ create table if not exists public.profiles (
   ui_language text not null default 'en'
     check (ui_language in ('en', 'vi', 'ja')),
   season_effects boolean not null default true,
+  show_pitch_accent boolean not null default true,
+  speech_voice text not null default '',
+  speech_en_accent text not null default 'en-US'
+    check (speech_en_accent in ('en-US', 'en-GB')),
+  speech_rate numeric not null default 1
+    check (speech_rate in (0.75, 1)),
+  speech_auto_read boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

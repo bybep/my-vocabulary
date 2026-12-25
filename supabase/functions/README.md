@@ -41,6 +41,7 @@ Also run:
 - `supabase/password-reset-migration.sql`
 - `supabase/season-effects-migration.sql`
 - `supabase/background-color-migration.sql`
+- `supabase/pitch-accent-migration.sql`
 - `node scripts/import-jmdict-examples.mjs` with `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`
 
 Re-import JMdict at least once a month.

@@ -164,7 +164,7 @@ const Lang = (() => {
   function htmlLang(code) {
     const c = normalizeCode(code);
     if (c === 'und' || !c) return '';
-    if (c === 'zh') return 'zh-Hans';
+    if (c === 'zh') return 'zh-CN';
     return c;
   }
 

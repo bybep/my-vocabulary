@@ -5,6 +5,7 @@ const ProfilePage = (() => {
 
   let profile = null;
   let pendingAvatarFile = null;
+  let speechVoicesHandler = null;
 
   function emailVerified() {
     const u = Store.getUser();
@@ -66,9 +67,11 @@ const ProfilePage = (() => {
       background_color: profile.backgroundColor
     });
     if (typeof reconcileSeasonProfile === 'function') reconcileSeasonProfile(profile);
+    if (typeof Speech !== 'undefined') Speech.reconcile(profile);
     I18n.applyNav();
 
     const p = profile;
+    const speech = typeof Speech !== 'undefined' ? Speech.prefs() : { voice: '', enAccent: 'en-US', rate: 1, autoRead: false };
     const learn = new Set(p.learningLanguages || []);
     const verified = emailVerified();
     const currentLang = I18n.get(); // UI language currently in use (localStorage)
@@ -237,6 +240,49 @@ const ProfilePage = (() => {
           </label>
           <p class="muted season-reduced" id="seasonEffectsReduced"${window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? '' : ' hidden'}>${t('seasonEffectsReduced')}</p>
         </div>
+        <div class="season-switch-row">
+          <label class="season-switch" for="pitchAccentToggle">
+            <span class="season-switch-copy">
+              <strong>${t('pitchToggle')}</strong>
+              <small>${t('pitchToggleHint')}</small>
+            </span>
+            <input type="checkbox" role="switch" id="pitchAccentToggle" ${(typeof Pitch === 'undefined' || Pitch.visible()) ? 'checked' : ''} aria-checked="${(typeof Pitch === 'undefined' || Pitch.visible()) ? 'true' : 'false'}">
+          </label>
+          <p class="muted pitch-credit">${t('pitchCredit')} <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a> · <a href="https://github.com/mifunetoshiro/kanjium" target="_blank" rel="noopener noreferrer">Kanjium</a></p>
+          <p class="muted pitch-credit">${t('exampleDictCredit')} <a href="https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project" target="_blank" rel="noopener noreferrer">JMdict / EDRDG</a> (CC BY-SA 4.0) · <a href="https://tatoeba.org" target="_blank" rel="noopener noreferrer">Tatoeba</a> (CC BY 2.0 FR).</p>
+        </div>
+        <div class="form-grid speech-prefs">
+          <label>${t('speechVoice')}
+            <select name="speechVoice" id="speechVoice">
+              <option value="">${t('speechVoiceAuto')}</option>
+              ${speech.voice ? `<option value="${UI.esc(speech.voice)}" selected>${UI.esc(speech.voice)}</option>` : ''}
+            </select>
+            <small class="muted">${t('speechVoiceHint')}</small>
+          </label>
+          <label>${t('speechEnAccent')}
+            <select name="speechEnAccent" id="speechEnAccent">
+              <option value="en-US"${speech.enAccent !== 'en-GB' ? ' selected' : ''}>${t('speechEnUs')}</option>
+              <option value="en-GB"${speech.enAccent === 'en-GB' ? ' selected' : ''}>${t('speechEnGb')}</option>
+            </select>
+            <small class="muted">${t('speechEnAccentHint')}</small>
+          </label>
+          <label>${t('speechRate')}
+            <select name="speechRate" id="speechRate">
+              <option value="0.75"${speech.rate === 0.75 ? ' selected' : ''}>${t('speechRate075')}</option>
+              <option value="1"${speech.rate !== 0.75 ? ' selected' : ''}>${t('speechRate1')}</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted" id="speechNoVoice" hidden>${t('speechNoVoice')}</p>
+        <div class="season-switch-row">
+          <label class="season-switch" for="speechAutoRead">
+            <span class="season-switch-copy">
+              <strong>${t('speechAutoRead')}</strong>
+              <small>${t('speechAutoReadHint')}</small>
+            </span>
+            <input type="checkbox" role="switch" id="speechAutoRead" ${speech.autoRead ? 'checked' : ''} aria-checked="${speech.autoRead ? 'true' : 'false'}">
+          </label>
+        </div>
         <div class="accent-preview" role="group" aria-label="Accent preview">
           <button type="button" class="accent-dot purple" data-accent-opt="purple" aria-label="${t('purple')}" aria-pressed="${p.accentColor === 'purple'}"></button>
           <button type="button" class="accent-dot cyan" data-accent-opt="cyan" aria-label="${t('cyan')}" aria-pressed="${p.accentColor === 'cyan'}"></button>
@@ -296,6 +342,11 @@ const ProfilePage = (() => {
       backgroundColor: String(fd.get('backgroundColor') || 'accent'),
       uiLanguage: String(fd.get('uiLanguage') || 'en'),
       seasonEffects: typeof seasonEffectsEnabled === 'function' ? seasonEffectsEnabled() : true,
+      showPitchAccent: typeof Pitch !== 'undefined' ? Pitch.visible() : true,
+      speechVoice: typeof Speech !== 'undefined' ? Speech.prefs().voice : '',
+      speechEnAccent: typeof Speech !== 'undefined' ? Speech.prefs().enAccent : 'en-US',
+      speechRate: typeof Speech !== 'undefined' ? Speech.prefs().rate : 1,
+      speechAutoRead: typeof Speech !== 'undefined' ? Speech.prefs().autoRead : false,
       newPassword: String(fd.get('newPassword') || ''),
       confirmPassword: String(fd.get('confirmPassword') || '')
     };
@@ -380,6 +431,60 @@ const ProfilePage = (() => {
         e.preventDefault();
         seasonSwitch.checked = !seasonSwitch.checked;
         seasonSwitch.dispatchEvent(new Event('change'));
+      };
+    }
+    const pitchSwitch = fm.querySelector('#pitchAccentToggle');
+    if (pitchSwitch) {
+      pitchSwitch.onchange = () => {
+        pitchSwitch.setAttribute('aria-checked', pitchSwitch.checked ? 'true' : 'false');
+        if (typeof Pitch !== 'undefined') Pitch.setVisible(pitchSwitch.checked);
+        if (!Store.isGuest()) Store.updateAppearance({ showPitchAccent: pitchSwitch.checked }).catch(err => UI.toast(Store.errMsg(err), 'err'));
+      };
+      pitchSwitch.onkeydown = e => {
+        if (e.key !== ' ' && e.key !== 'Enter') return;
+        e.preventDefault();
+        pitchSwitch.checked = !pitchSwitch.checked;
+        pitchSwitch.dispatchEvent(new Event('change'));
+      };
+    }
+    const persistSpeech = patch => {
+      if (typeof Speech === 'undefined') return;
+      Speech.setPrefs(patch);
+      if (!Store.isGuest()) {
+        const p = Speech.prefs();
+        Store.updateAppearance({ speechVoice: p.voice, speechEnAccent: p.enAccent, speechRate: p.rate, speechAutoRead: p.autoRead }).catch(err => UI.toast(Store.errMsg(err), 'err'));
+      }
+    };
+    const fillSpeechVoices = async () => {
+      const sel = fm.querySelector('#speechVoice');
+      const hint = fm.querySelector('#speechNoVoice');
+      if (!sel || typeof Speech === 'undefined') return;
+      const voices = await Speech.jaVoices();
+      const cur = Speech.prefs().voice;
+      sel.innerHTML = `<option value="">${I18n.t('speechVoiceAuto')}</option>` + voices.map(v =>
+        `<option value="${UI.esc(v.voiceURI)}"${v.voiceURI === cur || v.name === cur ? ' selected' : ''}>${UI.esc(v.name)}</option>`
+      ).join('');
+      if (hint) hint.hidden = voices.length > 0;
+      sel.disabled = !voices.length;
+    };
+    fillSpeechVoices();
+    if (speechVoicesHandler) window.removeEventListener('speech-voices', speechVoicesHandler);
+    speechVoicesHandler = fillSpeechVoices;
+    window.addEventListener('speech-voices', speechVoicesHandler);
+    fm.querySelector('#speechVoice')?.addEventListener('change', e => persistSpeech({ voice: e.target.value }));
+    fm.querySelector('#speechEnAccent')?.addEventListener('change', e => persistSpeech({ enAccent: e.target.value }));
+    fm.querySelector('#speechRate')?.addEventListener('change', e => persistSpeech({ rate: Number(e.target.value) }));
+    const speechAuto = fm.querySelector('#speechAutoRead');
+    if (speechAuto) {
+      speechAuto.onchange = () => {
+        speechAuto.setAttribute('aria-checked', speechAuto.checked ? 'true' : 'false');
+        persistSpeech({ autoRead: speechAuto.checked });
+      };
+      speechAuto.onkeydown = e => {
+        if (e.key !== ' ' && e.key !== 'Enter') return;
+        e.preventDefault();
+        speechAuto.checked = !speechAuto.checked;
+        speechAuto.dispatchEvent(new Event('change'));
       };
     }
     fm.querySelector('[name="uiLanguage"]').onchange = e => {

@@ -106,6 +106,10 @@ function deckLangLabel(deck) {
   if (!deck) return '';
   return Lang.displayName(deck.languageCode || deck.language, deck.languageLabel || '');
 }
+function htmlLangOf(deckOrLang) {
+  const code = deckLangCode(deckOrLang);
+  return Lang.htmlLang(code) || code;
+}
 function cardView(c) {
   const parsed = splitBackMeaning(c.back);
   const pos = String(c.pos || c.partOfSpeech || '').trim();
@@ -119,12 +123,14 @@ function cardView(c) {
     example: c.example || '',
     exampleVi: c.exampleVi || c.exampleTranslation || '',
     exampleReading: c.exampleReading || '',
+    senses: Array.isArray(c.senses) ? c.senses : [],
     exampleSource: c.exampleSource || '',
     exampleSourceId: c.exampleSourceId || '',
     exampleSourceUrl: c.exampleSourceUrl || '',
     exampleLicense: c.exampleLicense || '',
     exampleOwner: c.exampleOwner || '',
     exampleTranslationAi: !!c.exampleTranslationAi,
+    pitchAccent: Array.isArray(c.pitchAccent) ? c.pitchAccent : null,
     imagePath: c.imagePath || '',
     imageLocal: !!c.imageLocal,
     note: c.note || c.notes || '',
@@ -232,14 +238,89 @@ function packCardFields(v) {
     exampleVi,
     note,
     exampleReading: String(v.exampleReading || '').trim(),
+    senses: Array.isArray(v.senses) ? v.senses : undefined,
     exampleSource: String(v.exampleSource || '').trim(),
     exampleSourceId: String(v.exampleSourceId || '').trim(),
     exampleSourceUrl: String(v.exampleSourceUrl || '').trim(),
     exampleLicense: String(v.exampleLicense || '').trim(),
     exampleOwner: String(v.exampleOwner || '').trim(),
     exampleTranslationAi: !!v.exampleTranslationAi,
+    pitchAccent: v.pitchAccent === undefined ? undefined : v.pitchAccent,
     imagePath: v.imagePath != null ? String(v.imagePath || '') : undefined
   };
+}
+function pitchReadingHtml(v, lang) {
+  if (!v.reading) return '';
+  if (lang === 'ja' && typeof Pitch !== 'undefined' && Pitch.visible()) {
+    const drawn = Pitch.render(v.reading, v.pitchAccent);
+    if (drawn) return `${drawn}<p class="pitch-credit">${esc(I18n.t('pitchCreditShort'))}</p>`;
+  }
+  return `<p class="term-reading">${esc(v.reading)}</p>`;
+}
+function cardSenses(v) {
+  if (Array.isArray(v.senses) && v.senses.length) return v.senses;
+  return [{
+    pos: v.pos || '',
+    meaning: v.meaningVi || v.term || '',
+    example: v.example || '',
+    exampleReading: v.exampleReading || '',
+    exampleVi: v.exampleVi || ''
+  }];
+}
+function exampleStem(term) {
+  return String(term || '').trim().replace(/[（(]\s*(する|な)\s*[）)]\s*$/, '').trim();
+}
+function highlightExampleHtml(example, term) {
+  const raw = String(example || '');
+  const needle = exampleStem(term);
+  if (!raw || !needle) return esc(raw);
+  const latin = /^[A-Za-z][A-Za-z\s'-]*$/.test(needle);
+  const hay = latin ? raw.toLowerCase() : raw;
+  const find = latin ? needle.toLowerCase() : needle;
+  const wordChar = ch => /[A-Za-z]/.test(ch || '');
+  let out = '';
+  let i = 0;
+  while (i < raw.length) {
+    const at = hay.indexOf(find, i);
+    if (at < 0) { out += esc(raw.slice(i)); break; }
+    const end = at + needle.length;
+    const bound = !latin || (!wordChar(raw[at - 1]) && !wordChar(raw[end]));
+    if (!bound) {
+      out += esc(raw.slice(i, at + 1));
+      i = at + 1;
+      continue;
+    }
+    out += esc(raw.slice(i, at)) + `<mark class="study-word">${esc(raw.slice(at, end))}</mark>`;
+    i = end;
+  }
+  return out;
+}
+function senseBackHtml(sense, lang, index, total, canSpeak, term) {
+  const meaning = sense.meaning || '';
+  const example = String(sense.example || '').trim();
+  const speak = canSpeak && example
+    ? `<button type="button" class="ex-audio speak" data-speak-example="${esc(example)}" lang="${esc(htmlLangOf(lang))}" aria-label="${esc(I18n.t('speakExample'))}">🔊</button>`
+    : '';
+  const pos = sense.pos ? posLabel(sense.pos) : null;
+  const head = total > 1
+    ? `<p class="sense-meta">${index + 1}${pos ? ` · ${esc(pos.full)}` : ''}</p>`
+    : (sense.pos ? posBadge(sense.pos) : '');
+  return `<div class="sense">
+    ${head}
+    <h2 class="meaning-vi">${esc(meaning)}</h2>
+    ${(example || sense.exampleVi) ? `<div class="example">${example ? `<div class="ex-row" lang="${esc(htmlLangOf(lang))}"><span class="ex-text">${highlightExampleHtml(example, term)}${speak}</span></div>` : ''}${sense.exampleReading ? `<p class="example-reading"><small>${esc(sense.exampleReading)}</small></p>` : ''}${sense.exampleVi ? `<p class="translation">${esc(sense.exampleVi)}</p>` : ''}</div>` : ''}
+  </div>`;
+}
+function cardBackHtml(v, lang, canSpeak = false) {
+  const senses = cardSenses(v);
+  const body = senses.map((s, idx) => senseBackHtml({
+    pos: s.pos || '',
+    meaning: s.meaning || v.meaningVi || v.term || '',
+    example: s.example || '',
+    exampleReading: s.exampleReading || '',
+    exampleVi: s.exampleVi || ''
+  }, lang, idx, senses.length, canSpeak, v.term || v.front || '')).join('');
+  return `<div class="back-body">${pitchReadingHtml(v, lang)}${body}${v.termEn ? `<p class="term-en">${esc(v.termEn)}</p>` : ''}</div>`;
 }
 function posLabel(raw) {
   const k = String(raw || '').trim().toLowerCase();
@@ -263,6 +344,7 @@ function posBadge(raw) {
   return `<span class="pos-badge ${p.cls}" title="${esc(p.full)}">${esc(p.short)}</span>`;
 }
 function speakText(text, langHint = '') {
+  if (typeof Speech !== 'undefined') return Speech.speak(text, { lang: langHint });
   if (!window.speechSynthesis || !String(text || '').trim()) return;
   const code = deckLangCode(langHint);
   const bcp = Lang.speechLang(code);
@@ -272,9 +354,21 @@ function speakText(text, langHint = '') {
   u.lang = bcp;
   window.speechSynthesis.speak(u);
 }
-function speakBtnHtml(id, langHint, extraClass = '') {
-  if (!Lang.hasSpeechVoice(deckLangCode(langHint))) return '';
-  return `<button type="button" class="icon-btn speak ${extraClass}" id="${id}" aria-label="${esc(I18n.t('speak'))}">🔊</button>`;
+function canSpeakLang(langHint) {
+  if (typeof Speech !== 'undefined') return Speech.canShow(langHint);
+  return Lang.hasSpeechVoice(deckLangCode(langHint));
+}
+function speakBtnHtml(id, langHint, extraClass = '', labelKey = 'speak') {
+  if (!canSpeakLang(langHint)) return '';
+  return `<button type="button" class="icon-btn speak ${extraClass}" id="${id}" lang="${esc(htmlLangOf(langHint))}" aria-label="${esc(I18n.t(labelKey))}">🔊</button>`;
+}
+function speakStudyWord(card, deck) {
+  if (typeof Speech !== 'undefined') return Speech.speakWord(cardView(card), deck);
+  return speakText(cardView(card).term, deck);
+}
+function speakStudyExample(card, deck) {
+  if (typeof Speech !== 'undefined') return Speech.speakExample(cardView(card), deck);
+  return speakText(cardView(card).example, deck);
 }
 const deckOf = id => D.decks.find(d => d.id === id);
 const cardsOf = id => D.cards.filter(c => c.deckId === id);
@@ -907,13 +1001,13 @@ function deckDetail(id) {
         ${deck.isOwner ? `<td class="check-col"><input type="checkbox" data-sel="${c.id}"${selected.has(c.id) ? ' checked' : ''}></td>` : ''}
         <td class="word-col">
           <div class="word-line">
-            <b lang="${deckLangCode(deck)}">${esc(cardView(c).term)}</b>
-            ${Lang.hasSpeechVoice(deckLangCode(deck)) ? `<button type="button" class="icon-btn speak" data-speak-id="${c.id}" aria-label="${I18n.t('speak')}">🔊</button>` : ''}
+            <b lang="${htmlLangOf(deck)}">${esc(cardView(c).term)}</b>
+            ${canSpeakLang(deck) ? `<button type="button" class="icon-btn speak" data-speak-id="${c.id}" lang="${esc(htmlLangOf(deck))}" aria-label="${I18n.t('speakWord')}">🔊</button>` : ''}
             ${hasMore ? `<button type="button" class="linkish row-toggle" data-expand="${c.id}">${open ? I18n.t('collapseRow') : I18n.t('expandRow')}</button>` : ''}
           </div>
-          ${open ? `<div class="row-extra">${(cardView(c).example || cardView(c).exampleVi) ? `<p>${cardView(c).example ? esc(cardView(c).example) : ''}${cardView(c).exampleVi ? `${cardView(c).example ? '<br>' : ''}<small>${esc(cardView(c).exampleVi)}</small>` : ''}</p>` : ''}${cardView(c).note ? `<p><i>${esc(cardView(c).note)}</i></p>` : ''}</div>` : ''}
+          ${open ? `<div class="row-extra">${(cardView(c).example || cardView(c).exampleVi) ? `<p>${cardView(c).example ? `${esc(cardView(c).example)}${canSpeakLang(deck) ? ` <button type="button" class="icon-btn speak" data-speak-example="${c.id}" lang="${esc(htmlLangOf(deck))}" aria-label="${I18n.t('speakExample')}">🔊</button>` : ''}` : ''}${cardView(c).exampleVi ? `${cardView(c).example ? '<br>' : ''}<small>${esc(cardView(c).exampleVi)}</small>` : ''}</p>` : ''}${cardView(c).note ? `<p><i>${esc(cardView(c).note)}</i></p>` : ''}</div>` : ''}
         </td>
-        <td class="reading-col" lang="${deckLangCode(deck)}">${esc(cardView(c).reading)}</td>
+        <td class="reading-col" lang="${htmlLangOf(deck)}">${esc(cardView(c).reading)}</td>
         <td class="meaning-col">
           <div class="meaning-with-img">
             ${deck.isOwner && !cardHasImage(c)
@@ -976,9 +1070,16 @@ function deckDetail(id) {
       render();
     });
     V().querySelectorAll('[data-speak-id]').forEach(btn => btn.onclick = e => {
+      e.preventDefault();
       e.stopPropagation();
       const card = cardById(btn.dataset.speakId);
-      if (card) speakText(card.front, deck);
+      if (card) speakStudyWord(card, deck);
+    });
+    V().querySelectorAll('[data-speak-example]').forEach(btn => btn.onclick = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const card = cardById(btn.dataset.speakExample);
+      if (card) speakStudyExample(card, deck);
     });
     V().querySelectorAll('[data-add-image]').forEach(btn => btn.onclick = async e => {
       e.stopPropagation();
@@ -1139,7 +1240,7 @@ function deckDetail(id) {
 }
 
 /* ---------- Flashcards ---------- */
-function study(id, pool) {
+async function study(id, pool) {
   const deck = deckOf(id); if (!deck) return notFound();
   const pending = pendingLearn && pendingLearn.mode === 'study' && pendingLearn.id === id ? pendingLearn : null;
   if (pending) pendingLearn = null;
@@ -1155,9 +1256,11 @@ function study(id, pool) {
 
   const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const lang = deckLangCode(deck);
+  if (lang === 'ja' && Store.isGuest() && typeof Pitch !== 'undefined') await Pitch.fillCards(cards);
   let i = 0, flipped = false, busy = false;
   let sessYes = 0, sessNo = 0;
   const seen = new Set();
+  const sessionGrade = new Map();
   const undoStack = [];
   let sess = null;
   let undoTimer = null;
@@ -1191,23 +1294,43 @@ function study(id, pool) {
   };
   const setLabels = (dx = 0) => {
     const yes = $('#swipeYes'), no = $('#swipeNo');
+    const el = swipeEl();
     if (!yes || !no) return;
     const t = Math.min(1, Math.abs(dx) / 90);
-    // right swipe → Next (right label); left swipe → Prev (left label)
-    yes.textContent = `← ${I18n.t('prevShort')}`;
-    no.textContent = `${I18n.t('nextShort')} →`;
-    yes.classList.add('nav'); no.classList.add('nav');
-    yes.classList.remove('grade'); no.classList.remove('grade');
-    if (dx > 8) { no.style.opacity = String(t); yes.style.opacity = '0'; }
-    else if (dx < -8) { yes.style.opacity = String(t); no.style.opacity = '0'; }
-    else { yes.style.opacity = '0'; no.style.opacity = '0'; }
+    if (flipped) {
+      yes.textContent = I18n.t('mastered');
+      no.textContent = I18n.t('notMastered');
+      yes.classList.add('grade'); no.classList.add('grade');
+      yes.classList.remove('nav'); no.classList.remove('nav');
+      // back: right = mastered, left = not mastered
+      if (dx > 8) { yes.style.opacity = String(t); no.style.opacity = '0'; }
+      else if (dx < -8) { no.style.opacity = String(t); yes.style.opacity = '0'; }
+      else { yes.style.opacity = '0'; no.style.opacity = '0'; }
+    } else {
+      yes.textContent = `← ${I18n.t('prevShort')}`;
+      no.textContent = `${I18n.t('nextShort')} →`;
+      yes.classList.add('nav'); no.classList.add('nav');
+      yes.classList.remove('grade'); no.classList.remove('grade');
+      if (dx > 8) { no.style.opacity = String(t); yes.style.opacity = '0'; }
+      else if (dx < -8) { yes.style.opacity = String(t); no.style.opacity = '0'; }
+      else { yes.style.opacity = '0'; no.style.opacity = '0'; }
+    }
+    if (el) {
+      el.classList.toggle('swipe-yes', flipped && dx > 8);
+      el.classList.toggle('swipe-no', flipped && dx < -8);
+    }
   };
   const resetSwipeTransform = (animate) => {
     const el = swipeEl(); if (!el) return;
     el.style.transition = animate && !reduceMotion ? 'transform 180ms ease, opacity 180ms ease' : 'none';
     el.style.transform = '';
     el.style.opacity = '1';
+    el.classList.remove('swipe-yes', 'swipe-no');
     setLabels(0);
+  };
+  const bumpSess = (yes, delta) => {
+    if (yes) sessYes = Math.max(0, sessYes + delta);
+    else sessNo = Math.max(0, sessNo + delta);
   };
 
   function showSummary() {
@@ -1238,7 +1361,10 @@ function study(id, pool) {
   function renderShell() {
     const c = cards[i];
     const v = cardView(c);
-    const mobileHint = window.matchMedia('(max-width: 760px)').matches;
+    const touchHint = window.matchMedia('(pointer: coarse)').matches;
+    const hintKey = touchHint
+      ? (flipped ? 'swipeHintTouchBack' : 'swipeHintTouchFront')
+      : (flipped ? 'swipeHintDesktopBack' : 'swipeHintDesktopFront');
     V().innerHTML = `<div class="study-shell${hideImage ? ' hide-study-image' : ''}">
       <div class="study-top">
         ${backLinkHtml()}
@@ -1257,22 +1383,19 @@ function study(id, pool) {
       <div class="swipe" id="swipeCard">
         <div class="swipe-label yes nav" id="swipeYes">← ${I18n.t('prevShort')}</div>
         <div class="swipe-label no nav" id="swipeNo">${I18n.t('nextShort')} →</div>
-        <div class="flip${flipped ? ' on' : ''}" id="fc">
-          <div class="face front" lang="${lang}">
+        <div class="flip${flipped ? ' on' : ''} no-flip-anim" id="fc">
+          <div class="face front" lang="${htmlLangOf(lang)}">
             <div class="face-deck">${esc(deck.title)}</div>
             <h2 class="term-ja">${esc(v.term)}</h2>
             ${cardHasImage(c) ? `<img class="face-img" alt="" data-card-image="${c.id}" data-image-path="${esc(c.imagePath || '')}" hidden>` : ''}
-            ${speakBtnHtml('speakFront', deck)}
+            ${speakBtnHtml('speakFront', deck, '', 'speakWord')}
           </div>
-          <div class="face back" lang="${lang}">
-            ${v.reading ? `<p class="term-reading">${esc(v.reading)}</p>` : ''}
-            <h2 class="meaning-vi">${esc(v.meaningVi || v.term)}</h2>
-            ${v.termEn ? `<p class="term-en">${esc(v.termEn)}</p>` : ''}
-            ${(v.example || v.exampleVi) ? `<p class="ex">${v.example ? esc(v.example) : ''}${v.exampleReading ? `<br><small>${esc(v.exampleReading)}</small>` : ''}${v.exampleVi ? `<br><small>${esc(v.exampleVi)}</small>` : ''}${exampleCreditHtml(v)}</p>` : ''}
+          <div class="face back" lang="${htmlLangOf(lang)}">
+            ${cardBackHtml(v, lang, canSpeakLang(deck))}
           </div>
         </div>
       </div>
-      <p class="study-hint" id="studyHint">${mobileHint ? I18n.t('swipeHintMobileNav') : I18n.t('swipeHintDesktop')}</p>
+      <p class="study-hint" id="studyHint">${I18n.t(hintKey)}</p>
       <div class="study-controls">
         <div class="mark-pair">
           <button type="button" class="btn danger mark-btn" id="no" ${flipped ? '' : 'disabled'}>${I18n.t('notMastered')} <kbd>N</kbd></button>
@@ -1287,7 +1410,23 @@ function study(id, pool) {
   function bindCard() {
     const flip = flipEl();
     const swipe = swipeEl();
-    $('#speakFront')?.addEventListener('click', e => { e.stopPropagation(); speakText(cardView(cards[i]).term, deck); });
+    const onSpeak = (sel, fn) => $(sel)?.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      fn();
+    });
+    onSpeak('#speakFront', () => speakStudyWord(cards[i], deck));
+    flip?.querySelector('.face.back')?.addEventListener('click', e => {
+      const btn = e.target.closest('[data-speak-example]');
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const sentence = btn.getAttribute('data-speak-example') || '';
+      if (typeof Speech !== 'undefined') {
+        Speech.stop();
+        Speech.speak(sentence, { lang: deck });
+      } else speakText(sentence, deck);
+    });
     $('#toggleImg')?.addEventListener('click', e => {
       e.stopPropagation();
       hideImage = !hideImage;
@@ -1299,7 +1438,7 @@ function study(id, pool) {
     $('#shuf').onclick = () => {
       if (busy) return;
       cards = shuffle(cards);
-      i = 0; flipped = false; sessYes = 0; sessNo = 0; undoStack.length = 0;
+      i = 0; flipped = false; sessYes = 0; sessNo = 0; sessionGrade.clear(); undoStack.length = 0;
       UI.toast(I18n.t('cardsShuffled'));
       showCardAt(0, 0, true);
     };
@@ -1309,20 +1448,20 @@ function study(id, pool) {
     swipe.addEventListener('pointerdown', onPtrDown);
     swipe.addEventListener('pointermove', onPtrMove);
     swipe.addEventListener('pointerup', onPtrUp);
-    swipe.addEventListener('pointercancel', onPtrUp);
+    swipe.addEventListener('pointercancel', onPtrCancel);
   }
 
   function endPtrGuards() {
     document.removeEventListener('pointerup', onPtrUp, true);
-    document.removeEventListener('pointercancel', onPtrUp, true);
+    document.removeEventListener('pointercancel', onPtrCancel, true);
   }
   function onPtrDown(e) {
     if (busy || e.button) return;
     if (e.target.closest('.speak,button,a')) return;
-    ptr = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), dx: 0, moved: false };
-    try { swipeEl()?.setPointerCapture?.(e.pointerId); } catch (_) {}
+    const face = e.target.closest('.face');
+    ptr = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, moved: false, axis: '', scrollTop: face ? face.scrollTop : 0, face };
     document.addEventListener('pointerup', onPtrUp, true);
-    document.addEventListener('pointercancel', onPtrUp, true);
+    document.addEventListener('pointercancel', onPtrCancel, true);
     const el = swipeEl();
     if (el) {
       el.style.transition = 'none';
@@ -1332,46 +1471,74 @@ function study(id, pool) {
   function onPtrMove(e) {
     if (!ptr || e.pointerId !== ptr.id || busy) return;
     ptr.dx = e.clientX - ptr.x0;
-    const dy = e.clientY - ptr.y0;
-    if (Math.abs(ptr.dx) > 8 || Math.abs(dy) > 8) ptr.moved = true;
+    ptr.dy = e.clientY - ptr.y0;
+    if (Math.abs(ptr.dx) > 8 || Math.abs(ptr.dy) > 8) ptr.moved = true;
+    if (!ptr.axis && (Math.abs(ptr.dx) > 8 || Math.abs(ptr.dy) > 8)) {
+      ptr.axis = Math.abs(ptr.dy) > Math.abs(ptr.dx) ? 'y' : 'x';
+      if (ptr.axis === 'y') {
+        resetSwipeTransform(false);
+        return;
+      }
+      try { swipeEl()?.setPointerCapture?.(ptr.id); } catch (_) {}
+    }
+    if (ptr.axis === 'y') return;
     const el = swipeEl();
     if (!el) return;
     el.style.transform = `translateX(${ptr.dx}px) rotate(${ptr.dx / 20}deg)`;
     setLabels(ptr.dx);
   }
-  function onPtrUp(e) {
+  function finishPtr(e, cancelled) {
     if (!ptr || (e.pointerId != null && e.pointerId !== ptr.id)) return;
-    const { dx, t0, moved, x0, y0, id } = ptr;
-    const dt = Math.max(1, performance.now() - t0);
-    const vel = Math.abs(dx) / dt;
+    const { dx, dy, moved, x0, y0, id, axis, face, scrollTop } = ptr;
     ptr = null;
     endPtrGuards();
     try { swipeEl()?.releasePointerCapture?.(id); } catch (_) {}
-    if (busy) {
+    if (busy || cancelled) {
       resetSwipeTransform(true);
       return;
     }
     const cx = Number.isFinite(e.clientX) ? e.clientX : x0;
     const cy = Number.isFinite(e.clientY) ? e.clientY : y0;
     const dist = Math.hypot(cx - x0, cy - y0);
+    const scrolled = face && Math.abs(face.scrollTop - scrollTop) > 2;
+    if (axis === 'y' || scrolled) {
+      resetSwipeTransform(false);
+      return;
+    }
     if (!moved && dist < 8) {
       resetSwipeTransform(false);
       toggleFlip();
       return;
     }
-    const pass = Math.abs(dx) > 72 || vel > 0.45;
+    // Count only a mostly-horizontal swipe past 80px; otherwise snap back (no flip).
+    const pass = Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy);
     if (!pass) { resetSwipeTransform(true); return; }
-    // Swipe navigates: right = next word, left = previous word (grade via buttons)
+    if (flipped) {
+      if (dx > 0) go({ step: 1, side: 1, grade: true });
+      else go({ step: 1, side: -1, grade: false });
+      return;
+    }
     if (dx > 0) go({ step: 1, side: 1 });
     else go({ step: -1, side: -1 });
   }
+  function onPtrUp(e) { finishPtr(e, false); }
+  function onPtrCancel(e) { finishPtr(e, true); }
 
   function toggleFlip() {
     if (busy) return;
     flipped = !flipped;
-    flipEl()?.classList.toggle('on', flipped);
+    const flip = flipEl();
+    flip?.classList.remove('no-flip-anim');
+    flip?.classList.toggle('on', flipped);
     setMarkEnabled(flipped);
     setLabels(0);
+    const hint = $('#studyHint');
+    if (hint) {
+      const touchHint = window.matchMedia('(pointer: coarse)').matches;
+      hint.textContent = I18n.t(touchHint
+        ? (flipped ? 'swipeHintTouchBack' : 'swipeHintTouchFront')
+        : (flipped ? 'swipeHintDesktopBack' : 'swipeHintDesktopFront'));
+    }
   }
 
   function flyOut(side, then) {
@@ -1398,6 +1565,11 @@ function study(id, pool) {
     i = n;
     flipped = false;
     renderShell();
+    const flip = flipEl();
+    if (flip) {
+      flip.classList.remove('on');
+      flip.classList.add('no-flip-anim');
+    }
     const el = swipeEl();
     if (el) {
       el.style.transition = 'none';
@@ -1410,15 +1582,21 @@ function study(id, pool) {
       if (reduceMotion) {
         el2.style.opacity = '1';
         el2.style.transform = '';
+        flipEl()?.classList.remove('no-flip-anim');
         busy = false;
       } else {
         el2.style.transition = 'transform 220ms ease, opacity 220ms ease';
         el2.style.opacity = '1';
         el2.style.transform = '';
-        setTimeout(() => { busy = false; }, 220);
+        setTimeout(() => {
+          flipEl()?.classList.remove('no-flip-anim');
+          busy = false;
+        }, 220);
       }
     });
     touchCard(cards[i]);
+    if (typeof Speech !== 'undefined') Speech.stop();
+    if (typeof Speech !== 'undefined') Speech.maybeAutoRead(cardView(cards[i]), deck);
   }
 
   /** step: card delta, side: fly direction (+right/-left), grade: true/false/null */
@@ -1437,14 +1615,18 @@ function study(id, pool) {
       }
       const c = cards[i];
       const prev = !!c.isMastered;
+      const had = sessionGrade.has(c.id);
+      const prevYes = had ? sessionGrade.get(c.id) : null;
       const flySide = side || (grade ? 1 : -1);
       busy = true;
       try {
         await Store.upsertProgress(c.id, { isMastered: !!grade, lastStudiedAt: Store.now() });
         c.isMastered = !!grade;
         const live = cardById(c.id); if (live) live.isMastered = !!grade;
-        if (grade) sessYes++; else sessNo++;
-        undoStack.push({ index: i, cardId: c.id, prev, yes: !!grade });
+        if (had) bumpSess(prevYes, -1);
+        bumpSess(!!grade, 1);
+        sessionGrade.set(c.id, !!grade);
+        undoStack.push({ index: i, cardId: c.id, prev, yes: !!grade, had, prevYes });
         await syncHistory();
         showUndoChip();
         const next = i + 1;
@@ -1500,7 +1682,11 @@ function study(id, pool) {
     busy = true;
     try {
       await Store.upsertProgress(u.cardId, { isMastered: u.prev, lastStudiedAt: Store.now() });
-      if (u.yes) sessYes = Math.max(0, sessYes - 1); else sessNo = Math.max(0, sessNo - 1);
+      bumpSess(u.yes, -1);
+      if (u.had) {
+        bumpSess(u.prevYes, 1);
+        sessionGrade.set(u.cardId, u.prevYes);
+      } else sessionGrade.delete(u.cardId);
       const c = cards.find(x => x.id === u.cardId);
       if (c) c.isMastered = u.prev;
       const live = cardById(u.cardId); if (live) live.isMastered = u.prev;
@@ -1516,11 +1702,12 @@ function study(id, pool) {
 
   const leaveStudy = () => {
     keyHandler = null;
+    if (typeof Speech !== 'undefined') Speech.stop();
     goAppBack();
   };
 
   keyHandler = e => {
-    if (busy || e.target.closest('input,textarea,select,[contenteditable]') || document.querySelector('.overlay')) return;
+    if (busy || e.target.closest('input,textarea,select,button,[contenteditable]') || document.querySelector('.overlay')) return;
     if (e.key === 'Escape') { e.preventDefault(); leaveStudy(); return; }
     if (e.key === 'ArrowRight') { e.preventDefault(); go({ step: 1, side: 1 }); }
     else if (e.key === 'ArrowLeft') {
@@ -1539,7 +1726,9 @@ function study(id, pool) {
   };
 
   renderShell();
+  requestAnimationFrame(() => flipEl()?.classList.remove('no-flip-anim'));
   touchCard(cards[0]);
+  if (typeof Speech !== 'undefined') Speech.maybeAutoRead(cardView(cards[0]), deck);
 }
 
 /* ---------- Quiz ---------- */
@@ -2050,9 +2239,9 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
   const htmlLang = Lang.htmlLang(lang) || lang;
   const showTermEn = lang !== 'vi';
   const dictMode = Lang.dictMode(lang);
-  const canSpeak = Lang.hasSpeechVoice(lang);
+  const canSpeak = canSpeakLang(lang);
   const initial = editing ? cardView(existing) : {
-    term: '', reading: '', meaningVi: '', termEn: '', pos: '', example: '', exampleVi: '', note: '',
+    term: '', reading: '', meaningVi: '', termEn: '', pos: '', example: '', exampleVi: '', note: '', pitchAccent: null,
     ...seed
   };
   if (!editing) {
@@ -2066,8 +2255,17 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
       }
     } catch (_) {}
   }
+  const loadedSenses = Array.isArray(initial.senses) && initial.senses.length ? initial.senses : cardSenses(initial);
+  if (loadedSenses.length) {
+    initial.pos = loadedSenses[0].pos || initial.pos || '';
+    initial.meaningVi = loadedSenses[0].meaning || initial.meaningVi || '';
+    initial.example = loadedSenses[0].example || '';
+    initial.exampleReading = loadedSenses[0].exampleReading || '';
+    initial.exampleVi = loadedSenses[0].exampleVi || '';
+    initial.senses = loadedSenses;
+  }
   const posInit = normalizePosValue(initial.pos);
-  const hasDetails = !!(initial.example || initial.exampleVi || initial.exampleReading || initial.note);
+  const hasDetails = !!(initial.example || initial.exampleVi || initial.exampleReading || initial.note || (initial.senses || []).some(s => s.example || s.exampleVi || s.exampleReading));
   const mac = /Mac|iPhone|iPad/.test(navigator.platform || '');
   const modKey = mac ? '⌘' : 'Ctrl';
   const deckTitle = deck.title || '';
@@ -2100,9 +2298,13 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
             ${suggestBadge()}
             <div class="input-with-btn">
               <input name="reading" lang="${htmlLang}" autocomplete="off" value="${esc(initial.reading)}">
-              ${canSpeak ? `<button type="button" class="icon-btn speak speak-strong" id="speakReading" title="${esc(I18n.t('speakTry'))}" aria-label="${esc(I18n.t('speakTry'))}">🔊</button>` : ''}
+              ${canSpeak ? `<button type="button" class="icon-btn speak speak-strong" id="speakReading" lang="${esc(htmlLang)}" title="${esc(I18n.t('speakTry'))}" aria-label="${esc(I18n.t('speakTry'))}">🔊</button>` : ''}
             </div>
           </label>
+          ${lang === 'ja' ? `<label data-field="pitchAccent">${esc(I18n.t('pitchAccent'))}
+            <input name="pitchAccent" inputmode="numeric" autocomplete="off" placeholder="0, 2" value="${esc(typeof Pitch !== 'undefined' ? Pitch.format(initial.pitchAccent) : '')}">
+            <small class="muted">${esc(I18n.t('pitchAccentHint'))}</small>
+          </label>` : ''}
 
           <div class="card-image-field" data-field="image">
             <div class="row">
@@ -2118,6 +2320,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
             <input name="meaningVi" lang="vi" autocomplete="off" aria-required="true" value="${esc(initial.meaningVi)}">
             <span class="field-err" data-for="meaningVi" hidden></span>
           </label>
+          <button type="button" class="btn ghost sm" id="delFirstSense" hidden>${esc(I18n.t('removeSense'))}</button>
 
           <div class="field-grid-2">
             ${showTermEn ? `<label data-field="termEn">${esc(I18n.t('fieldTermEnOptional'))}
@@ -2152,7 +2355,10 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
             </div>
             <label data-field="example">${esc(I18n.t('example'))}
               ${suggestBadge()}
-              <textarea name="example" rows="2" lang="${htmlLang}" placeholder="${esc(I18n.t('examplePh'))}">${esc(initial.example)}</textarea>
+              <div class="input-with-btn">
+                <textarea name="example" rows="2" lang="${htmlLang}" placeholder="${esc(I18n.t('examplePh'))}">${esc(initial.example)}</textarea>
+                ${canSpeak ? `<button type="button" class="icon-btn speak speak-strong" id="speakExampleForm" lang="${esc(htmlLang)}" title="${esc(I18n.t('speakExample'))}" aria-label="${esc(I18n.t('speakExample'))}">🔊</button>` : ''}
+              </div>
             </label>
             <label data-field="exampleReading">${esc(I18n.t('exampleReading'))}
               <input name="exampleReading" lang="${htmlLang}" autocomplete="off" value="${esc(initial.exampleReading || '')}">
@@ -2174,6 +2380,8 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
               <textarea name="note" rows="2">${esc(initial.note)}</textarea>
             </label>
           </div>
+          <div id="extraSenses"></div>
+          <button type="button" class="btn outline sm" id="addSense">${esc(I18n.t('addSense'))}</button>
         </form>
       </div>
       <div class="card-editor-preview">
@@ -2259,19 +2467,48 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
   const fieldsOrder = () => [...form.querySelectorAll('input:not([type=hidden]), textarea, select')]
     .filter(el => el.offsetParent !== null || el === termIn || el === meaningIn);
 
+  function extraSenseHtml(sense = {}) {
+    return `<div class="sense-edit" data-extra-sense>
+      <div class="sense-edit-head"><b>${esc(I18n.t('senseLabel'))}</b><button type="button" class="btn ghost sm" data-del-sense>${esc(I18n.t('removeSense'))}</button></div>
+      <label>${esc(I18n.t('fieldPos'))}<input data-sense-pos value="${esc(sense.pos || '')}"></label>
+      <label>${esc(I18n.t('fieldMeaningVi'))} *<input data-sense-meaning lang="vi" value="${esc(sense.meaning || '')}"></label>
+      <label>${esc(I18n.t('example'))}<textarea data-sense-example rows="2" lang="${htmlLang}">${esc(sense.example || '')}</textarea></label>
+      <label>${esc(I18n.t('exampleReading'))}<input data-sense-reading lang="${htmlLang}" value="${esc(sense.exampleReading || '')}"></label>
+      <label>${esc(I18n.t('fieldExampleVi'))}<textarea data-sense-vi rows="2" lang="vi">${esc(sense.exampleVi || '')}</textarea></label>
+    </div>`;
+  }
+  function readExtraSenses() {
+    return [...form.querySelectorAll('[data-extra-sense]')].map(box => ({
+      pos: String(box.querySelector('[data-sense-pos]')?.value || '').trim(),
+      meaning: String(box.querySelector('[data-sense-meaning]')?.value || '').trim(),
+      example: String(box.querySelector('[data-sense-example]')?.value || '').trim(),
+      exampleReading: String(box.querySelector('[data-sense-reading]')?.value || '').trim(),
+      exampleVi: String(box.querySelector('[data-sense-vi]')?.value || '').trim()
+    }));
+  }
   function readVals() {
     const posSel = posSelect.value;
     const pos = posSel === 'other' ? String(posCustom.value || '').trim()
       : posSel === '' ? '' : posSel;
+    const senses = [{
+      pos,
+      meaning: String(meaningIn.value || '').trim(),
+      example: String(exampleIn.value || '').trim(),
+      exampleReading: String(exampleReadingIn?.value || '').trim(),
+      exampleVi: String(exampleViIn.value || '').trim()
+    }, ...readExtraSenses()].filter(s => s.meaning || s.example || s.pos);
+    const meanings = senses.map(s => s.meaning).filter(Boolean);
     return {
       term: String(termIn.value || ''),
-      meaningVi: String(meaningIn.value || ''),
+      meaningVi: meanings.join('; ') || String(meaningIn.value || ''),
       reading: String(readingIn.value || ''),
+      pitchAccent: String(form.querySelector('[name="pitchAccent"]')?.value || ''),
       termEn: String(termEnIn?.value || ''),
-      pos,
-      example: String(exampleIn.value || ''),
-      exampleVi: String(exampleViIn.value || ''),
-      exampleReading: String(exampleReadingIn?.value || ''),
+      pos: [...new Set(senses.map(s => s.pos).filter(Boolean))].join(' · ') || pos,
+      example: senses.map(s => s.example).filter(Boolean).join('\n') || String(exampleIn.value || ''),
+      exampleVi: senses.map(s => s.exampleVi).filter(Boolean).join('\n') || String(exampleViIn.value || ''),
+      exampleReading: senses.map(s => s.exampleReading).filter(Boolean).join('\n') || String(exampleReadingIn?.value || ''),
+      senses,
       exampleSource: String(form.querySelector('[name="exampleSource"]')?.value || ''),
       exampleSourceId: String(form.querySelector('[name="exampleSourceId"]')?.value || ''),
       exampleSourceUrl: String(form.querySelector('[name="exampleSourceUrl"]')?.value || ''),
@@ -2283,16 +2520,22 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
   }
   function snapshot(v) {
     return JSON.stringify({
-      term: v.term.trim(), meaningVi: v.meaningVi.trim(), reading: v.reading.trim(),
+      term: v.term.trim(), meaningVi: v.meaningVi.trim(), reading: v.reading.trim(), pitchAccent: String(v.pitchAccent || '').trim(),
       termEn: v.termEn.trim(), pos: v.pos.trim(), example: v.example.trim(),
       exampleVi: v.exampleVi.trim(), exampleReading: (v.exampleReading || '').trim(),
+      senses: v.senses || [],
       exampleSource: v.exampleSource || '', note: v.note.trim(),
       image: pendingImageKey
     });
   }
+  const extraSenses = form.querySelector('#extraSenses');
+  (initial.senses || []).slice(1).forEach(sense => extraSenses.insertAdjacentHTML('beforeend', extraSenseHtml(sense)));
+  const delFirstSense = o.querySelector('#delFirstSense');
+  const syncDelFirst = () => { if (delFirstSense) delFirstSense.hidden = !extraSenses.children.length; };
+  syncDelFirst();
   baseline = snapshot(readVals());
   function isDirty() { return snapshot(readVals()) !== baseline; }
-  function canSave(v = readVals()) { return !!(v.term.trim() && v.meaningVi.trim()); }
+  function canSave(v = readVals()) { return !!(v.term.trim() && (v.senses || []).some(s => String(s.meaning || '').trim())); }
 
   function setFieldErr(name, msg) {
     const input = form.querySelector(`[name="${name}"]`);
@@ -2393,7 +2636,7 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     o.querySelector('#pvPos').innerHTML = v.pos ? posBadge(v.pos) : '';
     const ex = o.querySelector('#pvExample');
     if (v.example.trim()) {
-      ex.innerHTML = `${esc(v.example.trim())}${v.exampleReading.trim() ? `<br><small>${esc(v.exampleReading.trim())}</small>` : ''}${v.exampleVi.trim() ? `<br><small>${esc(v.exampleVi.trim())}</small>` : ''}${exampleCreditHtml(v)}`;
+      ex.innerHTML = `${esc(v.example.trim())}${v.exampleReading.trim() ? `<br><small>${esc(v.exampleReading.trim())}</small>` : ''}${v.exampleVi.trim() ? `<br><small>${esc(v.exampleVi.trim())}</small>` : ''}`;
       ex.hidden = false;
     } else { ex.textContent = ''; ex.hidden = true; }
     const pvImg = o.querySelector('#pvImage');
@@ -2452,6 +2695,9 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     pendingPreviewUrl = '';
     syncImagePreview();
     setCtrlValue(noteIn, '');
+    const extraBox = form.querySelector('#extraSenses');
+    if (extraBox) extraBox.innerHTML = '';
+    if (typeof syncDelFirst === 'function') syncDelFirst();
     setCtrlValue(posSelect, keptPos.select);
     setCtrlValue(posCustom, keptPos.custom);
     posCustomWrap.hidden = keptPos.select !== 'other';
@@ -2490,8 +2736,19 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     setFieldErr('meaningVi', '');
     let bad = false;
     if (!v.term.trim()) { setFieldErr('term', I18n.t('fieldRequired', { label: I18n.t('fieldTerm') })); bad = true; }
-    if (!v.meaningVi.trim()) { setFieldErr('meaningVi', I18n.t('fieldRequired', { label: I18n.t('fieldMeaningVi') })); bad = true; }
+    if (!(v.senses || []).some(s => String(s.meaning || '').trim())) { setFieldErr('meaningVi', I18n.t('fieldRequired', { label: I18n.t('fieldMeaningVi') })); bad = true; }
     if (bad) { updateSaveState(); return; }
+    if (lang === 'ja' && typeof Pitch !== 'undefined') {
+      const parsed = Pitch.parseInput(v.pitchAccent);
+      if (parsed === undefined) {
+        UI.toast(I18n.t('pitchAccentInvalid'), 'err');
+        return;
+      }
+      v.pitchAccent = parsed;
+      if (!editing && parsed == null) v.pitchAccent = await Pitch.lookup(v.term, v.reading);
+    } else {
+      v.pitchAccent = undefined;
+    }
     const packed = packCardFields(v);
     saveBtn.classList.add('is-disabled');
     if (saveAddBtn) saveAddBtn.classList.add('is-disabled');
@@ -2726,7 +2983,13 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
 
   o.querySelector('#speakReading')?.addEventListener('click', () => {
     const v = readVals();
-    speakText(v.reading.trim() || v.term.trim(), deck);
+    if (typeof Speech !== 'undefined') Speech.speakWord(v, deck);
+    else speakText(deckLangCode(deck) === 'ja' ? (v.reading.trim() || v.term.trim()) : v.term.trim(), deck);
+  });
+  o.querySelector('#speakExampleForm')?.addEventListener('click', () => {
+    const v = readVals();
+    if (typeof Speech !== 'undefined') Speech.speakExample(v, deck);
+    else speakText(v.example.trim(), deck);
   });
 
   o.querySelector('#openDup')?.addEventListener('click', () => {
@@ -2737,6 +3000,39 @@ async function openCardEditor(deckId, cardId = null, seed = {}) {
     openCardEditor(deckId, dupCard.id);
   });
   o.querySelector('#keepDup')?.addEventListener('click', () => { dupIgnored = true; dupWarn.hidden = true; });
+  o.querySelector('#addSense').onclick = () => {
+    extraSenses.insertAdjacentHTML('beforeend', extraSenseHtml());
+    syncDelFirst();
+    updateSaveState();
+    persistDraft();
+  };
+  extraSenses.addEventListener('click', e => {
+    const btn = e.target.closest('[data-del-sense]');
+    if (!btn) return;
+    btn.closest('[data-extra-sense]')?.remove();
+    syncDelFirst();
+    updateSaveState();
+    updatePreview();
+    persistDraft();
+  });
+  delFirstSense?.addEventListener('click', () => {
+    const first = extraSenses.querySelector('[data-extra-sense]');
+    if (!first) return;
+    const next = readExtraSenses()[0] || {};
+    setCtrlValue(meaningIn, next.meaning || '');
+    const pos = normalizePosValue(next.pos);
+    setCtrlValue(posSelect, pos.select);
+    setCtrlValue(posCustom, pos.custom);
+    posCustomWrap.hidden = pos.select !== 'other';
+    setCtrlValue(exampleIn, next.example || '');
+    if (exampleReadingIn) setCtrlValue(exampleReadingIn, next.exampleReading || '');
+    setCtrlValue(exampleViIn, next.exampleVi || '');
+    first.remove();
+    syncDelFirst();
+    updateSaveState();
+    updatePreview();
+    persistDraft();
+  });
 
   o.querySelectorAll('[data-ptab]').forEach(btn => {
     btn.onclick = () => {
@@ -2917,6 +3213,20 @@ function parseBulkCards(text, lang) {
 }
 
 let importDeckId = null;
+let importFileHandler = null;
+let xlsxLib = null;
+function loadSheetJS() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  if (xlsxLib) return xlsxLib;
+  xlsxLib = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'js/xlsx.full.min.js';
+    s.onload = () => window.XLSX ? resolve(window.XLSX) : reject(new Error(I18n.t('importXlsxLib')));
+    s.onerror = () => reject(new Error(I18n.t('importXlsxLib')));
+    document.head.append(s);
+  });
+  return xlsxLib;
+}
 
 function afterBulkImport(created) {
   const n = created.length;
@@ -3008,27 +3318,19 @@ const acts = {
     if (!d?.isOwner) return UI.toast(I18n.t('onlyOwnerImport'), 'err');
     importDeckId = id;
     const importLang = deckLangCode(d);
-    const jaImport = importLang === 'ja';
-    const sampleCopy = jaImport
-      ? '勉強|べんきょう|học|例:毎日勉強します。|訳:Tôi học mỗi ngày.'
-      : 'hello|xin chào|例:Hello, everyone.|訳:Xin chào mọi người.';
-    const sampleShow = jaImport
-      ? '勉強|べんきょう|học|例:…|訳:…'
-      : 'hello|xin chào|例:…|訳:…';
-    const moreFormats = jaImport
-      ? `<li><code>勉強|べんきょう|học</code></li>
-          <li><code>勉強[Tab]べんきょう[Tab]học</code></li>
-          <li><code>勉強|n|べんきょう|học</code></li>
-          <li>${esc(I18n.t('importHintJa'))}</li>`
-      : `<li><code>hello|xin chào</code></li>
-          <li><code>hello[Tab]xin chào</code></li>
-          <li><code>serendipity|n|/ˌserənˈdɪpəti/|sự tình cờ may mắn</code></li>`;
-    const midLabel = jaImport ? I18n.t('readingColJa') : I18n.t('pronunciation');
+    const importUi = BulkImport.ui(importLang);
+    const importHtmlLang = htmlLangOf(importLang);
+    const sampleCopy = importUi.sampleCopy;
+    const sampleShow = importUi.sampleShow;
+    const moreFormats = importUi.formats.map(line => `<li><code>${esc(line)}</code></li>`).join('')
+      + (importUi.hintKey ? `<li>${esc(I18n.t(importUi.hintKey))}</li>` : '');
+    const termLabel = I18n.t(importUi.termKey);
+    const midLabel = I18n.t(importUi.midKey);
     const o = UI.modal(`
       <div class="modal-head import-head">
         <div>
           <h2>${esc(I18n.t('importTitle'))}</h2>
-          <p class="muted import-lead">${esc(I18n.t('importLead', { n: BulkImport.LIMIT }))}</p>
+          <p class="muted import-lead">${esc(I18n.t('importLeadXlsx'))}</p>
         </div>
         <button type="button" class="import-close" data-x aria-label="${esc(I18n.t('dismiss'))}">✕</button>
       </div>
@@ -3051,14 +3353,20 @@ const acts = {
         </div>
         <div id="bulkFilePane" hidden>
           <button type="button" class="import-drop" id="bulkFile">${esc(I18n.t('importDrop'))}</button>
+          <p class="muted" id="bulkFileHint">${esc(I18n.t('importXlsxHint'))}</p>
           <p class="muted" id="bulkFileName"></p>
+          <div id="bulkXlsxOpts" hidden>
+            <label>${esc(I18n.t('importSheet'))} <select id="bulkSheet"></select></label>
+            <label>${esc(I18n.t('importHeaderRow'))} <input id="bulkHeaderRow" type="number" min="1" value="1"></label>
+            <div class="import-map" id="bulkMap"></div>
+          </div>
         </div>
         <div class="import-preview" id="bulkPreviewBox" hidden>
           <p class="import-preview-sum" id="bulkPreview"></p>
           <div class="import-preview-table tablewrap">
             <table>
               <thead><tr>
-                <th>${esc(I18n.t('word'))}</th>
+                <th>${esc(termLabel)}</th>
                 <th>${esc(midLabel)}</th>
                 <th>${esc(I18n.t('meaning'))}</th>
                 <th>${esc(I18n.t('example'))}</th>
@@ -3068,6 +3376,7 @@ const acts = {
           </div>
           <div id="bulkIssues"></div>
         </div>
+        <p class="muted" id="bulkProgress" hidden></p>
         <p class="err" id="bulkErr"></p>
       </div>
       <div class="modal-footer">
@@ -3095,24 +3404,59 @@ const acts = {
       o.querySelector('#bulkPastePane').hidden = name !== 'paste';
       o.querySelector('#bulkFilePane').hidden = name !== 'file';
     };
+    let xlsxBook = null;
+    const fieldLabel = key => I18n.t(({
+      stt: 'importColStt', term: importUi.termKey, reading: importUi.midKey, pos: 'partOfSpeech',
+      meaning: 'meaning', example: 'example', exampleReading: 'exampleReading', exampleVi: 'exampleTranslation'
+    })[key] || key);
+    const readMap = () => {
+      const map = {};
+      o.querySelectorAll('[data-map]').forEach(sel => { map[sel.dataset.map] = Number(sel.value); });
+      return map;
+    };
+    const renderMap = (header, map) => {
+      const opts = (selected) => `<option value="-1">${esc(I18n.t('importSkipCol'))}</option>` +
+        header.map((h, i) => `<option value="${i}"${i === selected ? ' selected' : ''}>${esc(h || ('#' + (i + 1)))}</option>`).join('');
+      o.querySelector('#bulkMap').innerHTML = BulkImport.SHEET_FIELDS.map(f =>
+        `<label>${esc(fieldLabel(f.key))}<select data-map="${f.key}">${opts(map[f.key])}</select></label>`
+      ).join('');
+    };
+    const sheetGrid = () => {
+      if (!xlsxBook) return null;
+      const name = o.querySelector('#bulkSheet').value;
+      const sheet = xlsxBook.Sheets[name];
+      const grid = window.XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false });
+      return { grid, merges: sheet['!merges'] || [] };
+    };
     const review = () => {
-      const { cards, errors } = parseBulkCards(ta.value, importLang);
+      let cards = [], errors = [];
+      const usingSheet = xlsxBook && o.querySelector('#bulkFilePane') && !o.querySelector('#bulkFilePane').hidden;
+      if (usingSheet) {
+        const packed = sheetGrid();
+        const headerRow = Math.max(0, (Number(o.querySelector('#bulkHeaderRow').value) || 1) - 1);
+        ({ cards, errors } = BulkImport.parseSheet(packed.grid, {
+          headerRow, map: readMap(), merges: packed.merges, t: (key, vars) => I18n.t(key, vars)
+        }));
+      } else {
+        ({ cards, errors } = parseBulkCards(ta.value, importLang));
+      }
       const { ready, duplicates } = BulkImport.splitDuplicates(cards, existingTerms);
       const gate = BulkImport.check(ready.length);
       return { cards, errors, ready, duplicates, gate };
     };
     const refresh = () => {
-      const { cards, errors, ready, duplicates, gate } = review();
-      const hasInput = !!ta.value.trim();
+      const { errors, ready, duplicates } = review();
+      const usingSheet = xlsxBook && !o.querySelector('#bulkFilePane').hidden;
+      const hasInput = usingSheet ? true : !!ta.value.trim();
       previewBox.hidden = !hasInput;
       preview.textContent = hasInput
-        ? I18n.t('importPreview', { ready: ready.length, bad: errors.length })
+        ? I18n.t('importPreviewFull', { ready: ready.length, bad: errors.length, dup: duplicates.length })
         : '';
-      previewRows.innerHTML = ready.map(card => `<tr>
-        <td lang="${esc(importLang)}">${esc(card.front)}</td>
-        <td lang="${esc(importLang)}">${esc(card.pronunciation || card.partOfSpeech || '')}</td>
+      previewRows.innerHTML = ready.slice(0, 80).map(card => `<tr>
+        <td lang="${esc(importHtmlLang)}">${esc(card.front)}</td>
+        <td lang="${esc(importHtmlLang)}">${esc(card.pronunciation || card.partOfSpeech || '')}</td>
         <td>${esc(card.back)}</td>
-        <td>${esc(card.example || '')}</td>
+        <td lang="${esc(importHtmlLang)}">${esc(card.example || '')}</td>
       </tr>`).join('');
       const dupHtml = duplicates.map(card => {
         const inDeck = existingTerms.some(t => String(t || '').trim().toLowerCase() === String(card.front || '').trim().toLowerCase());
@@ -3122,14 +3466,47 @@ const acts = {
       const errHtml = errors.map(msg => `<p class="import-issue">▲ ${esc(msg)}</p>`).join('');
       const dupSum = duplicates.length ? `<p class="import-issue warn">${esc(I18n.t('importDupSkip', { n: duplicates.length }))}</p>` : '';
       issues.innerHTML = dupSum + errHtml + dupHtml;
-      err.textContent = gate.ok ? '' : I18n.t('importOverLimit', { count: gate.count, n: gate.limit });
-      importBtn.disabled = !gate.ok || !ready.length;
+      err.textContent = '';
+      importBtn.disabled = !ready.length;
       importBtn.textContent = I18n.t('importNCards', { n: ready.length });
+    };
+    const applyXlsxSheet = () => {
+      const packed = sheetGrid();
+      if (!packed) return;
+      const headerRow = BulkImport.guessHeaderRow(packed.grid);
+      o.querySelector('#bulkHeaderRow').value = String(headerRow + 1);
+      renderMap(packed.grid[headerRow] || [], BulkImport.guessMap(packed.grid[headerRow] || []));
+      refresh();
+    };
+    importFileHandler = async file => {
+      const nameEl = o.querySelector('#bulkFileName');
+      if (nameEl) nameEl.textContent = file.name;
+      if (/\.xlsx?$/i.test(file.name)) {
+        try {
+          await loadSheetJS();
+          const buf = await file.arrayBuffer();
+          xlsxBook = window.XLSX.read(buf, { type: 'array' });
+          const sel = o.querySelector('#bulkSheet');
+          sel.innerHTML = xlsxBook.SheetNames.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+          o.querySelector('#bulkXlsxOpts').hidden = false;
+          setTab('file');
+          applyXlsxSheet();
+        } catch (ex) {
+          err.textContent = Store.errMsg(ex);
+        }
+        return;
+      }
+      xlsxBook = null;
+      o.querySelector('#bulkXlsxOpts').hidden = true;
+      const text = await file.text();
+      ta.value = text;
+      setTab('paste');
+      refresh();
     };
     ta.oninput = refresh;
     o.querySelectorAll('[data-x]').forEach(btn => { btn.onclick = o.close; });
     o.querySelectorAll('[data-import-tab]').forEach(btn => {
-      btn.onclick = () => setTab(btn.dataset.importTab);
+      btn.onclick = () => { setTab(btn.dataset.importTab); refresh(); };
     });
     o.querySelector('#bulkFile').onclick = () => $('#importCardsFile').click();
     o.querySelector('#bulkCopy').onclick = async () => {
@@ -3144,18 +3521,23 @@ const acts = {
       }
     };
     o.querySelector('#bulkGo').onclick = async () => {
-      const { cards, ready, gate } = review();
+      const { ready } = review();
       if (!ready.length) { err.textContent = I18n.t('noValidCards'); return; }
-      if (!gate.ok) {
-        err.textContent = I18n.t('importOverLimit', { count: ready.length, n: gate.limit });
-        return;
-      }
       const btn = o.querySelector('#bulkGo');
       btn.disabled = true; btn.textContent = I18n.t('importing');
       try {
-        const created = await withBusy(() => Store.createCardsBulk(id, ready));
+        const progress = o.querySelector('#bulkProgress');
+        if (progress) progress.hidden = false;
+        const created = await withBusy(() => Store.createCardsBulk(id, ready, {
+          onProgress: (done, total) => {
+            const label = I18n.t('importProgress', { done, total });
+            btn.textContent = label;
+            if (progress) progress.textContent = label;
+          }
+        }));
         D = Store.get();
         o.close();
+        importFileHandler = null;
         route();
         afterBulkImport(created || []);
       } catch (ex) {
@@ -3163,6 +3545,19 @@ const acts = {
         btn.disabled = false; btn.textContent = I18n.t('importNCards', { n: ready.length });
       }
     };
+    o.querySelector('#bulkSheet')?.addEventListener('change', applyXlsxSheet);
+    o.querySelector('#bulkHeaderRow')?.addEventListener('change', () => {
+      const packed = sheetGrid();
+      if (!packed) return;
+      const headerRow = Math.max(0, (Number(o.querySelector('#bulkHeaderRow').value) || 1) - 1);
+      renderMap(packed.grid[headerRow] || [], BulkImport.guessMap(packed.grid[headerRow] || []));
+      refresh();
+    });
+    o.querySelector('#bulkMap')?.addEventListener('change', refresh);
+    o.querySelectorAll('[data-x]').forEach(btn => {
+      const prev = btn.onclick;
+      btn.onclick = () => { importFileHandler = null; if (prev) prev(); else o.close(); };
+    });
     refresh();
     ta.focus();
   },
@@ -3257,6 +3652,7 @@ async function startGuest() {
 
 function route() {
   keyHandler = null;
+  if (typeof Speech !== 'undefined') Speech.stop();
   if (location.hash === '#/guest' && !Store.getUser()) {
     startGuest();
     return;
@@ -3299,6 +3695,8 @@ async function bootApp() {
     if (!Store.isGuest() && p.uiLanguage) I18n.set(p.uiLanguage, { refresh: false });
     Theme.reconcileProfile({ theme: p.theme, accent_color: p.accentColor, background_color: p.backgroundColor });
     if (typeof reconcileSeasonProfile === 'function') reconcileSeasonProfile(p);
+    if (typeof Pitch !== 'undefined') Pitch.reconcile(p);
+    if (typeof Speech !== 'undefined') Speech.reconcile(p);
     I18n.applyNav();
     return p;
   }).catch(() => null);
@@ -3480,19 +3878,8 @@ document.addEventListener('click', e => {
 $('#importCardsFile').onchange = e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f || !importDeckId) return;
-  const r = new FileReader();
-  r.onload = () => {
-    const ta = document.querySelector('#bulkText');
-    if (!ta) return UI.toast(I18n.t('openImportFirst'), 'err');
-    ta.value = String(r.result || '');
-    ta.dispatchEvent(new Event('input'));
-    const pasteTab = document.querySelector('[data-import-tab="paste"]');
-    if (pasteTab) pasteTab.click();
-    const nameEl = document.querySelector('#bulkFileName');
-    if (nameEl) nameEl.textContent = f.name;
-    UI.toast(I18n.t('loadedFile', { name: f.name }));
-  };
-  r.readAsText(f);
+  if (!importFileHandler) return UI.toast(I18n.t('openImportFirst'), 'err');
+  importFileHandler(f).then(() => UI.toast(I18n.t('loadedFile', { name: f.name }))).catch(ex => UI.toast(Store.errMsg(ex), 'err'));
 };
 I18n.bindRefresh(() => {
   I18n.applyNav();

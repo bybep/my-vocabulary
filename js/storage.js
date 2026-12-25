@@ -189,12 +189,14 @@ const Store = (() => {
             term: c.term, reading: c.reading, meaningVi: c.meaningVi, termEn: c.termEn, pos: c.pos,
             exampleVi: c.exampleVi, note: c.note,
             exampleReading: c.exampleReading || '',
+            senses: Array.isArray(c.senses) ? c.senses : [],
             exampleSource: c.exampleSource || '',
             exampleSourceId: c.exampleSourceId || '',
             exampleSourceUrl: c.exampleSourceUrl || '',
             exampleLicense: c.exampleLicense || '',
             exampleOwner: c.exampleOwner || '',
-            exampleTranslationAi: !!c.exampleTranslationAi
+            exampleTranslationAi: !!c.exampleTranslationAi,
+            pitchAccent: c.pitchAccent
           });
           if (typeof CardImages !== 'undefined') {
             try {
@@ -383,12 +385,14 @@ const Store = (() => {
       imagePath: r.image_path || r.imagePath || '',
       imageLocal: !!(r.imageLocal),
       exampleReading: r.example_reading || r.exampleReading || '',
+      senses: Array.isArray(r.senses) ? r.senses : [],
       exampleSource: r.example_source || r.exampleSource || '',
       exampleSourceId: r.example_source_id || r.exampleSourceId || '',
       exampleSourceUrl: r.example_source_url || r.exampleSourceUrl || '',
       exampleLicense: r.example_license || r.exampleLicense || '',
       exampleOwner: r.example_owner || r.exampleOwner || '',
       exampleTranslationAi: !!(r.example_translation_ai || r.exampleTranslationAi),
+      pitchAccent: Array.isArray(r.pitch_accent) ? r.pitch_accent : (Array.isArray(r.pitchAccent) ? r.pitchAccent : null),
       isMastered: !!(prog && prog.is_mastered),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
@@ -633,6 +637,7 @@ const Store = (() => {
       example_vi: exampleVi,
       note,
       example_reading: String(fields.exampleReading || '').trim(),
+      senses: Array.isArray(fields.senses) ? fields.senses : [],
       example_source: String(fields.exampleSource || '').trim(),
       example_source_id: String(fields.exampleSourceId || '').trim(),
       example_source_url: String(fields.exampleSourceUrl || '').trim(),
@@ -641,6 +646,12 @@ const Store = (() => {
       example_translation_ai: !!fields.exampleTranslationAi
     };
     if (fields.imagePath != null) out.image_path = String(fields.imagePath || '');
+    if (fields.pitchAccent !== undefined) {
+      const nums = Array.isArray(fields.pitchAccent)
+        ? [...new Set(fields.pitchAccent.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 30))]
+        : [];
+      out.pitch_accent = nums.length ? nums : null;
+    }
     return out;
   }
 
@@ -653,7 +664,7 @@ const Store = (() => {
     if (updated_at) out.updated_at = updated_at;
     return out;
   }
-  const missingCol = e => /column|schema cache|meaning_vi|term_en|example_vi|image_path|example_source|example_reading|example_translation_ai/i.test(String(e?.message || e || ''));
+  const missingCol = e => /column|schema cache|meaning_vi|term_en|example_vi|image_path|example_source|example_reading|example_translation_ai|pitch_accent|senses/i.test(String(e?.message || e || ''));
   function missingColumnName(error) {
     const msg = String(error?.message || error || '');
     const found = msg.match(/Could not find the '([^']+)' column/i);
@@ -712,23 +723,18 @@ const Store = (() => {
   }
 
   // Bulk insert in chunks (Supabase-friendly). fieldsList: [{front,back,...}]
-  async function createCardsBulk(deckId, fieldsList) {
+  async function createCardsBulk(deckId, fieldsList, opts = {}) {
     if (!fieldsList.length) return [];
-    if (typeof BulkImport !== 'undefined') {
-      const gate = BulkImport.check(fieldsList.length);
-      if (!gate.ok) {
-        throw new Error(typeof I18n !== 'undefined'
-          ? I18n.t('importOverLimit', { count: gate.count, n: gate.limit })
-          : `Import up to ${gate.limit} words at a time.`);
-      }
-    }
-    if (isGuest()) {
-      const created = [];
-      for (const f of fieldsList) created.push(await createCard(deckId, f));
-      return created;
-    }
+    const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
     const chunkSize = 80;
     const created = [];
+    if (isGuest()) {
+      for (let i = 0; i < fieldsList.length; i++) {
+        created.push(await createCard(deckId, fieldsList[i]));
+        if (onProgress) onProgress(created.length, fieldsList.length);
+      }
+      return created;
+    }
     for (let i = 0; i < fieldsList.length; i += chunkSize) {
       const chunk = fieldsList.slice(i, i + chunkSize).map(f => cardRow(deckId, f));
       const res = await writeWithMissingColumns(chunk, rows => sb.from('cards').insert(rows).select());
@@ -738,8 +744,25 @@ const Store = (() => {
         data.cards.push(card);
         created.push(card);
       });
+      if (onProgress) onProgress(created.length, fieldsList.length);
     }
     return created;
+  }
+
+  async function savePitch(id, accents) {
+    const card = data.cards.find(c => c.id === id);
+    if (!card) return null;
+    const nums = Array.isArray(accents)
+      ? [...new Set(accents.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 30))]
+      : [];
+    card.pitchAccent = nums.length ? nums : null;
+    if (isGuest()) {
+      persistGuestData();
+      return card;
+    }
+    const { error } = await sb.from('cards').update({ pitch_accent: card.pitchAccent, updated_at: now() }).eq('id', id);
+    if (error) throw error;
+    return card;
   }
 
   async function updateCard(id, fields) {
@@ -747,6 +770,7 @@ const Store = (() => {
       const card = data.cards.find(c => c.id === id);
       if (!card) throw new Error('Card not found');
       const row = cardRow(card.deckId, fields);
+      if (fields.senses === undefined) row.senses = Array.isArray(card.senses) ? card.senses : [];
       const keepLocal = card.imageLocal;
       const keepPath = card.imagePath;
       Object.assign(card, mapCard({ ...row, id: card.id, deck_id: card.deckId, created_at: card.createdAt, updated_at: now() }, {
@@ -776,12 +800,14 @@ const Store = (() => {
       note: row.note,
       image_path: fields.imagePath != null ? String(fields.imagePath || '') : undefined,
       example_reading: row.example_reading,
+      senses: fields.senses !== undefined ? row.senses : undefined,
       example_source: row.example_source,
       example_source_id: row.example_source_id,
       example_source_url: row.example_source_url,
       example_license: row.example_license,
       example_owner: row.example_owner,
       example_translation_ai: !!row.example_translation_ai,
+      pitch_accent: row.pitch_accent,
       updated_at: now()
     };
     Object.keys(patch).forEach(k => { if (patch[k] === undefined) delete patch[k]; });
@@ -1161,6 +1187,11 @@ const Store = (() => {
       backgroundColor: r.background_color || 'accent',
       uiLanguage: r.ui_language || 'en',
       seasonEffects: Object.prototype.hasOwnProperty.call(r, 'season_effects') ? r.season_effects !== false : undefined,
+      showPitchAccent: Object.prototype.hasOwnProperty.call(r, 'show_pitch_accent') ? r.show_pitch_accent !== false : undefined,
+      speechVoice: Object.prototype.hasOwnProperty.call(r, 'speech_voice') ? String(r.speech_voice || '') : undefined,
+      speechEnAccent: r.speech_en_accent === 'en-GB' ? 'en-GB' : (Object.prototype.hasOwnProperty.call(r, 'speech_en_accent') ? 'en-US' : undefined),
+      speechRate: Object.prototype.hasOwnProperty.call(r, 'speech_rate') ? (Number(r.speech_rate) === 0.75 ? 0.75 : 1) : undefined,
+      speechAutoRead: Object.prototype.hasOwnProperty.call(r, 'speech_auto_read') ? r.speech_auto_read === true : undefined,
       updatedAt: r.updated_at
     };
   }
@@ -1222,6 +1253,11 @@ const Store = (() => {
       backgroundColor: typeof Theme !== 'undefined' && Theme.getBackground ? Theme.getBackground() : 'accent',
       uiLanguage: typeof I18n !== 'undefined' ? I18n.get() : 'en',
       seasonEffects: typeof seasonEffectsEnabled === 'function' ? seasonEffectsEnabled() : true,
+      showPitchAccent: typeof Pitch !== 'undefined' ? Pitch.visible() : true,
+      speechVoice: typeof Speech !== 'undefined' ? Speech.prefs().voice : '',
+      speechEnAccent: typeof Speech !== 'undefined' ? Speech.prefs().enAccent : 'en-US',
+      speechRate: typeof Speech !== 'undefined' ? Speech.prefs().rate : 1,
+      speechAutoRead: typeof Speech !== 'undefined' ? Speech.prefs().autoRead : false,
       updatedAt: now(),
       isGuest: true
     };
@@ -1264,6 +1300,12 @@ const Store = (() => {
     const accent = typeof Theme !== 'undefined' && Theme.isAccent?.(fields.accentColor) ? fields.accentColor : null;
     const background = typeof Theme !== 'undefined' && Theme.isBackground?.(fields.backgroundColor) ? fields.backgroundColor : null;
     const seasonEffects = typeof fields.seasonEffects === 'boolean' ? fields.seasonEffects : null;
+    const showPitchAccent = typeof fields.showPitchAccent === 'boolean' ? fields.showPitchAccent : null;
+    const speechVoice = typeof fields.speechVoice === 'string' ? fields.speechVoice : null;
+    const speechEnAccent = fields.speechEnAccent === 'en-GB' || fields.speechEnAccent === 'en-US' ? fields.speechEnAccent : null;
+    const speechRate = fields.speechRate === 0.75 || fields.speechRate === 1 || Number(fields.speechRate) === 0.75 || Number(fields.speechRate) === 1
+      ? (Number(fields.speechRate) === 0.75 ? 0.75 : 1) : null;
+    const speechAutoRead = typeof fields.speechAutoRead === 'boolean' ? fields.speechAutoRead : null;
     if (isGuest()) {
       if (theme && typeof Theme !== 'undefined') Theme.set(theme);
       if (accent && typeof Theme !== 'undefined') Theme.setAccent(accent);
@@ -1276,7 +1318,16 @@ const Store = (() => {
     if (accent) patch.accent_color = accent;
     if (background) patch.background_color = background;
     if (seasonEffects != null) patch.season_effects = seasonEffects;
-    const { data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single();
+    if (showPitchAccent != null) patch.show_pitch_accent = showPitchAccent;
+    if (speechVoice != null) patch.speech_voice = speechVoice;
+    if (speechEnAccent != null) patch.speech_en_accent = speechEnAccent;
+    if (speechRate != null) patch.speech_rate = speechRate;
+    if (speechAutoRead != null) patch.speech_auto_read = speechAutoRead;
+    let { data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single();
+    if (error && patch.speech_en_accent && /speech_en_accent/i.test(String(error.message || ''))) {
+      delete patch.speech_en_accent;
+      ({ data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single());
+    }
     if (error) throw error;
     return rememberProfile(mapProfile(r));
   }
@@ -1294,7 +1345,18 @@ const Store = (() => {
       const seasonEffects = typeof fields.seasonEffects === 'boolean'
         ? fields.seasonEffects
         : (typeof seasonEffectsEnabled === 'function' ? seasonEffectsEnabled() : true);
-      return { ...guestProfile(), theme, accentColor: accent, backgroundColor: background, uiLanguage: lang, seasonEffects };
+      const showPitchAccent = typeof fields.showPitchAccent === 'boolean'
+        ? fields.showPitchAccent
+        : (typeof Pitch !== 'undefined' ? Pitch.visible() : true);
+      if (typeof Speech !== 'undefined') {
+        Speech.setPrefs({
+          voice: typeof fields.speechVoice === 'string' ? fields.speechVoice : Speech.prefs().voice,
+          enAccent: fields.speechEnAccent === 'en-GB' || fields.speechEnAccent === 'en-US' ? fields.speechEnAccent : Speech.prefs().enAccent,
+          rate: fields.speechRate != null ? fields.speechRate : Speech.prefs().rate,
+          autoRead: typeof fields.speechAutoRead === 'boolean' ? fields.speechAutoRead : Speech.prefs().autoRead
+        });
+      }
+      return { ...guestProfile(), theme, accentColor: accent, backgroundColor: background, uiLanguage: lang, seasonEffects, showPitchAccent };
     }
     const patch = {
       full_name: fields.fullName ?? '',
@@ -1312,9 +1374,20 @@ const Store = (() => {
       updated_at: now()
     };
     if (typeof fields.seasonEffects === 'boolean') patch.season_effects = fields.seasonEffects;
+    if (typeof fields.showPitchAccent === 'boolean') patch.show_pitch_accent = fields.showPitchAccent;
+    if (typeof fields.speechVoice === 'string') patch.speech_voice = fields.speechVoice;
+    if (fields.speechEnAccent === 'en-GB' || fields.speechEnAccent === 'en-US') patch.speech_en_accent = fields.speechEnAccent;
+    if (fields.speechRate === 0.75 || fields.speechRate === 1 || Number(fields.speechRate) === 0.75 || Number(fields.speechRate) === 1) {
+      patch.speech_rate = Number(fields.speechRate) === 0.75 ? 0.75 : 1;
+    }
+    if (typeof fields.speechAutoRead === 'boolean') patch.speech_auto_read = fields.speechAutoRead;
     if (fields.avatarUrl != null) patch.avatar_url = fields.avatarUrl || null;
 
-    const { data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single();
+    let { data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single();
+    if (error && patch.speech_en_accent && /speech_en_accent/i.test(String(error.message || ''))) {
+      delete patch.speech_en_accent;
+      ({ data: r, error } = await sb.from('profiles').update(patch).eq('id', user.id).select().single());
+    }
     if (error) throw error;
 
     // Sync email in Auth if changed
@@ -1371,7 +1444,7 @@ const Store = (() => {
     configured, initClient, load, get: () => data, getUser: () => user,
     isGuest, enterGuest, exitGuest, hasGuestData, hasPersistedGuestData, persistGuestData, snapshotGuestForMigrate, migratePendingGuestData,
     guestJaReadingMoves, applyGuestJaReadingMoves, fixGuestSampleJaReadings,
-    createDeck, updateDeck, removeDeck, createCard, createCardsBulk, updateCard, removeCard,
+    createDeck, updateDeck, removeDeck, createCard, createCardsBulk, updateCard, savePitch, removeCard,
     upsertProgress, recordStudy, addHistory, updateHistory, seedSamples,
     uploadCardImage, signedCardImageUrl, deleteImageIfUnused,
     getSession, signUp, signIn, resetPassword, getPasswordResetState, completePasswordReset, invalidateExpiredPasswordReset, signOut, onAuthChange, setPersistPreference,

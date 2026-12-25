@@ -898,12 +898,15 @@ th {
 .sess-count .bad { color: var(--error-fg); }
 .study-hint {
   text-align: center;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
   margin: 0;
-  line-height: 1.35;
+  line-height: 1.3;
   flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .study-hint.warn { color: var(--warning-fg); }
 .study-hint kbd, .mark-btn kbd {
@@ -939,6 +942,7 @@ th {
   touch-action: pan-y;
   user-select: none;
 }
+.swipe .flip, .swipe .face { touch-action: pan-y; }
 .swipe-label {
   position: absolute;
   top: 18px;
@@ -958,8 +962,30 @@ th {
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   border-color: var(--border);
 }
-.swipe-label.grade.yes { color: var(--success-fg); background: color-mix(in srgb, var(--success-bg) 80%, transparent); }
-.swipe-label.grade.no { color: var(--error-fg); background: color-mix(in srgb, var(--error-bg) 80%, transparent); }
+.swipe-label.grade.yes {
+  left: auto;
+  right: 16px;
+  color: var(--success-fg);
+  background: color-mix(in srgb, var(--success-bg) 80%, transparent);
+}
+.swipe-label.grade.no {
+  right: auto;
+  left: 16px;
+  color: var(--error-fg);
+  background: color-mix(in srgb, var(--error-bg) 80%, transparent);
+}
+.swipe.swipe-yes .face,
+.swipe.swipe-yes .front,
+.swipe.swipe-yes .face.back {
+  border-color: var(--success-fg);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success-fg) 55%, transparent);
+}
+.swipe.swipe-no .face,
+.swipe.swipe-no .front,
+.swipe.swipe-no .face.back {
+  border-color: var(--error-fg);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--error-fg) 55%, transparent);
+}
 
 .flip {
   perspective: 1200px;
@@ -1072,6 +1098,19 @@ th {
   color: var(--text-primary);
 }
 .term-reading { color: var(--text-muted); }
+.pitch-reading { display: grid; gap: 4px; justify-items: center; margin: 0 0 6px; color: var(--text-primary); }
+.pitch-line { display: inline-flex; align-items: flex-end; gap: 0; }
+.pitch-mora {
+  display: inline-block;
+  min-width: 0.9em;
+  padding: 2px 1px 0;
+  border-top: 2px solid transparent;
+  line-height: 1.2;
+}
+.pitch-mora.hi { border-top-color: currentColor; }
+.pitch-mora.drop { border-right: 2px solid currentColor; }
+.pitch-num { margin-left: 8px; color: var(--text-secondary); font-weight: 700; }
+.pitch-credit { margin: 0 0 8px; color: var(--text-muted); font-size: 11px; }
 .master-pill {
   margin-top: 12px;
   display: inline-flex;
@@ -1083,8 +1122,42 @@ th {
 .master-pill.yes { background: var(--success-bg); color: var(--success-fg); }
 .master-pill.no { background: var(--surface-secondary); color: var(--text-secondary); }
 .face .ex, .face .note { max-width: 34em; }
+.flip .back {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+.flip .back .example {
+  width: 100%;
+  max-width: 100%;
+  margin-top: 14px;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+.ex-row { width: 100%; text-align: center; padding: 0 36px; box-sizing: border-box; }
+.ex-text { position: relative; display: inline-block; color: var(--text-secondary); }
+.ex-audio { position: absolute; left: 100%; bottom: 0; margin-left: 2px; width: 32px; height: 32px; padding: 0; border: 0; background: none; }
+.flip .back .example .study-word {
+  font-weight: 800;
+  color: var(--primary);
+  background: none;
+}
+.flip .back .example [lang="ja"] {
+  word-break: auto-phrase;
+  line-break: strict;
+  text-wrap: balance;
+  overflow-wrap: normal;
+}
+.flip .back .example .translation { margin-top: 0; width: 100%; text-align: center; }
 .flip.on .face.front { transform: rotateY(-180deg); }
 .flip.on .face.back { transform: rotateY(0); }
+.flip.no-flip-anim .face { transition: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   .flip .face, .swipe { transition: none !important; }
@@ -1387,6 +1460,26 @@ th {
   min-height: 180px;
   resize: vertical;
 }
+.import-xlsx { display: grid; gap: 8px; margin-top: 10px; }
+#importXlsxOpts, #bulkXlsxOpts { display: grid; gap: 8px; margin-top: 10px; }
+#bulkXlsxOpts[hidden] { display: none; }
+.import-map { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.import-map label { display: grid; gap: 4px; font-size: 13px; color: var(--text-secondary); }
+.import-map select, #bulkXlsxOpts select, #bulkXlsxOpts input {
+  width: 100%;
+  font: inherit;
+}
+.back-body { width: 100%; margin-block: auto; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.sense { width: 100%; text-align: center; }
+.sense + .sense { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.sense-meta { margin: 0 0 4px; font-weight: 800; color: var(--text-secondary); text-align: center; }
+.sense-num { margin: 0; font-weight: 800; color: var(--text-secondary); }
+.face.back:has(.sense + .sense) .meaning-vi { font-size: clamp(1.05rem, 4.4vw, 1.55rem) !important; }
+.example-reading { margin: 0; width: 100%; text-align: center; }
+.flip .face.back { overflow-x: hidden; overflow-y: auto; justify-content: flex-start; }
+.ex-audio { cursor: pointer; font-size: 16px; line-height: 32px; color: var(--text-secondary); }
+.sense-edit { border: 1px solid var(--border); border-radius: 12px; padding: 10px; margin: 0 0 10px; }
+.sense-edit-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .import-drop {
   width: 100%;
   min-height: 180px;
@@ -1624,7 +1717,8 @@ th {
   gap: 6px;
   align-items: center;
 }
-.card-editor .input-with-btn input { flex: 1; }
+.card-editor .input-with-btn input,
+.card-editor .input-with-btn textarea { flex: 1; min-width: 0; }
 .card-editor .field-err {
   display: block;
   color: var(--error-fg);
@@ -2082,13 +2176,25 @@ body:has(.quiz-shell) .guest-banner { display: none !important; }
   justify-content: center;
   align-items: center;
 }
-.flip .face.front .speak,
-.flip .face.back .speak {
+.flip .face.front .speak {
   position: absolute;
   top: 12px;
   right: 12px;
   z-index: 2;
 }
+.flip .face .speak-row {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+}
+.flip .face .speak-row .speak {
+  position: static;
+}
+.speech-prefs { margin-top: 14px; }
+.speech-prefs .muted { margin: 6px 0 0; }
 .term-en-inline { color: var(--text-secondary); font-weight: 600; }
 code {
   background: var(--primary-soft);
